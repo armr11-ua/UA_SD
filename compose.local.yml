@@ -1,4 +1,3 @@
-# Prueba en local: broker + central + 1 WS + 1 FO, todo en una maquina.
 #   docker compose -f compose.local.yml up --build
 services:
   broker:
@@ -42,7 +41,6 @@ services:
       - central_data:/data
     depends_on:
       - broker
-    restart: unless-stopped
 
   ws1-monitor:
     build:
@@ -55,7 +53,6 @@ services:
       PAIS: ES
     depends_on:
       - central
-    restart: unless-stopped
 
   ws1-engine:
     image: wm-ws
@@ -67,7 +64,6 @@ services:
       - ws1_state:/state
     depends_on:
       - ws1-monitor
-    restart: unless-stopped
 
   fo1:
     build:
@@ -84,7 +80,6 @@ services:
       - ./servicios1.json:/app/servicios1.json:ro
     depends_on:
       - central
-    restart: unless-stopped
 
 volumes:
   central_data:

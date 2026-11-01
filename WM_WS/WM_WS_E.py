@@ -7,14 +7,7 @@ Uso: python WM_WS_E.py <broker_ip:puerto> <monitor_ip:puerto>
   Monitor tambien le dice si WM_Central esta alcanzable.
 - Recibe ordenes de CENTRAL por Kafka (topics.py): START / BLOCK / ACTIVATE. Publica estado,
   consumo (cada segundo) y ticket final. Su PAIS (que le comunica el Monitor junto al ID) decide
-  la particion de Kafka que usa: solo lee y escribe en la particion de su pais.
-- Resiliencia:
-    * Si se pierde el Monitor, el riego en curso finaliza y la WS queda AVERIADA (no admite
-      riegos, ni siquiera manuales) hasta que el Monitor vuelva.
-    * Si WM_Central deja de estar alcanzable, el riego en curso termina y no se admiten
-      nuevos ("Imposible conectar con WM_Central").
-    * El riego en curso se guarda en disco (WS_STATE_DIR, por defecto el directorio actual).
-      Si el Engine cae en pleno riego, al volver envia el ticket final con lo ya regado.
+  su pais: solo procesa los mensajes de su pais y publica indicandolo.
 - Menu por consola: 1 = simular fuga (KO) / reparar, 2 = riego manual,
   3 = finalizar riego, 4 = estado, q = salir.
 """
@@ -40,7 +33,7 @@ from topics import (
     TOPIC_IRRIGATION_FINISHED, TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_REQUEST,
     TOPIC_PROGRESS_OF_IRRIGATION_REQUEST, TOPIC_REPLY_TO_IRRIGATION_REQUEST,
     TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_COMMAND, TOPIC_STATION_STATUS,
-    PAISES, es_pais_valido,
+    PAISES, es_pais_valido, mensaje_es_del_pais,
     JsonProducer, ensure_topics, kafka_loads, make_consumer,
 )
 
@@ -250,13 +243,12 @@ class Motor:
                 self.productor = JsonProducer(self.broker)
                 # station-command: ordenes de CENTRAL. progress-of-irrigation-request y
                 # reply-to-irrigation-request: solo para mostrar la respuesta a los riegos
-                # manuales de esta WS (operario LOCAL). Solo la particion de nuestro pais.
+                # manuales de esta WS (operario LOCAL). Solo se procesan los mensajes de nuestro pais.
                 self.consumidor = make_consumer(
                     self.broker,
                     [TOPIC_STATION_COMMAND, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
                      TOPIC_REPLY_TO_IRRIGATION_REQUEST],
-                    f"{GROUP_STATION_ENGINE}-{self.ws_id}", self.particiones_asignadas,
-                    pais=self.pais)
+                    f"{GROUP_STATION_ENGINE}-{self.ws_id}", self.particiones_asignadas)
                 return
             except Exception as error:
                 self.escribir_log(f"Broker Kafka no disponible ({error}), reintentando en "
@@ -306,8 +298,10 @@ class Motor:
 
     def procesar_mensaje_kafka(self, mensaje_kafka):
         datos = kafka_loads(mensaje_kafka)
-        if not isinstance(datos, dict) or str(datos.get("idWS")) != str(self.ws_id):
-            return      # mensaje de otra WS o con formato invalido
+        if not isinstance(datos, dict) or not mensaje_es_del_pais(mensaje_kafka, datos, self.pais):
+            return      # formato invalido o mensaje de otro pais
+        if str(datos.get("idWS")) != str(self.ws_id):
+            return      # mensaje de otra WS
 
         if mensaje_kafka.topic() == TOPIC_STATION_COMMAND:
             self.ejecutar_orden_de_central(datos)

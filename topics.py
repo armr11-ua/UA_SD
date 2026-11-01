@@ -3,14 +3,19 @@
 Lo usan los modulos que hablan por Kafka: WM_Central, WM_WS_E (Engine) y WM_FO.
 El Monitor (WM_WS_M) NO habla Kafka: solo importa de aqui la lista de paises.
 
-PARTICIONES POR PAIS
-  Cada topic tiene UNA PARTICION POR PAIS (ver PAISES). Quien produce elige la particion del
-  pais al que va dirigido el mensaje, y quien consume solo lee la particion de su pais:
-    - Un Engine y un FO del pais "ES" solo ven los mensajes de "ES".
-    - CENTRAL consume todas las particiones (gobierna todos los paises) y sabe de que pais
-      viene cada mensaje por el numero de particion.
-  IMPORTANTE: el orden de PAISES define el numero de particion; debe ser el mismo en todos
-  los modulos (por eso es una constante del codigo y no una variable de entorno).
+PARTICIONES Y KEYS
+  Cada topic tiene NUM_PARTICIONES particiones. La KEY de cada mensaje es la estacion (idWS) a
+  la que se refiere; Kafka calcula la particion a partir de la key (hash(key) % particiones):
+    - Todos los mensajes de una misma estacion caen en la misma particion y se leen en orden.
+    - Las estaciones de un pais se reparten entre todas las particiones (no hay una particion
+      fija por pais), asi que un pais con muchas estaciones no satura una sola particion.
+    - Quien produce solo indica el pais (send(topic, datos, pais)); no sabe cuantas particiones
+      hay ni cual le toca. send() anade el campo "pais" al mensaje.
+    - Todos los consumidores se suscriben (subscribe) con su group.id; Engine y FO ignoran los
+      mensajes cuyo pais no es el suyo. CENTRAL lee todo y sabe el pais de cada mensaje.
+    - Los mensajes que no son de una estacion (la lista de WS disponibles) llevan como key el pais.
+  El numero de paises no depende del numero de particiones: se puede anadir un pais en PAISES
+  sin tocar los topics.
 
 TOPICS (nombre -> quien produce -> quien consume)
   irrigation-request               FO / Engine  -> CENTRAL       peticion de riego
@@ -29,31 +34,73 @@ GRUPOS DE CONSUMIDORES (group.id)
     ejecucion, asi que al arrancar no se reprocesan ordenes antiguas.
   DURABLES (no se puede perder ninguno aunque el consumidor este caido): group.id FIJO y
     offsets confirmados tras procesar cada mensaje (irrigation-finished e irrigation-summary).
+
+
+    topic por zona
+
+    un solo topic pero n particiones
+
+    cuando defines el topic le dices cuantas particiones tienes 
+
+    solucion ideal1
+    defino un topic con varias particiones y si me quede corto defino otro topic con mas particiones
+    
+    para que las estaciones de españa solo consuman de españa se hace con key, poniendo una clave en el msj, pongo la clave dentro del msk
+    y kafka ya sabe a que particion pertenece
+
+    para que sea resiliente a cada particiion le pongo un factor de replicacion, si se cae un nodo kafka sigue funcionando, pero solo es util
+    pa cuando tienes mas brokers
+
+    añade un modulo de error de manera que casque de esta forma, etc
+
+    NO PERDER TRANSACCION -> TICKET
+
+
+    DESPLEGAR MUCHAS ESTACIONES SCRIPT ETC
+
+
 """
 import json
 import uuid
 
-# ------------------------- Paises (una particion por pais) -------------------------
-PAISES = ("ES", "FR", "PT", "IT", "DE")
+# ------------------------- Paises (la key de cada mensaje) -------------------------
+PAISES = ("ES", "FR", "PT", "IT", "DE", "UK", "NL")
 PAIS_POR_DEFECTO = PAISES[0]
+NUM_PARTICIONES = 5      # particiones de cada topic; los paises se reparten entre ellas segun su key
 
 
 def es_pais_valido(pais):
     return pais in PAISES
 
 
-def particion_del_pais(pais):
-    """Numero de particion de un pais. Lanza ValueError si el pais no existe."""
-    if pais not in PAISES:
-        raise ValueError(f"pais desconocido: {pais!r} (validos: {', '.join(PAISES)})")
-    return PAISES.index(pais)
+def clave_del_mensaje(datos, pais):
+    """KEY con la que se publica un mensaje: la estacion (idWS) a la que se refiere; si no se
+    refiere a ninguna (la lista de WS disponibles), el pais."""
+    contenido = datos
+    if isinstance(datos, dict) and isinstance(datos.get("ticket"), dict):
+        contenido = datos["ticket"]         # los tickets viajan dentro de {"ticket": {...}}
+    if isinstance(contenido, dict) and contenido.get("idWS") not in (None, ""):
+        return str(contenido["idWS"])
+    return pais
 
 
-def pais_de_la_particion(particion):
-    """Pais de una particion (None si el numero no corresponde a ningun pais)."""
-    if 0 <= particion < len(PAISES):
-        return PAISES[particion]
+def pais_del_mensaje(mensaje, datos):
+    """Pais de un mensaje de Kafka: el campo "pais" que anade send() o, si el contenido es una
+    lista (WS disponibles), su key. None si no se sabe o no es un pais."""
+    if isinstance(datos, dict):
+        pais = datos.get("pais")
+    elif mensaje.key() is not None:
+        pais = mensaje.key().decode("utf-8", errors="replace")
+    else:
+        pais = None
+    if es_pais_valido(pais):
+        return pais
     return None
+
+
+def mensaje_es_del_pais(mensaje, datos, pais):
+    """True si el mensaje pertenece a ese pais."""
+    return pais_del_mensaje(mensaje, datos) == pais
 
 
 # ------------------------- Topics de Kafka -------------------------
@@ -117,7 +164,7 @@ SEGUNDOS_ESPERA_BUFFER_LLENO = 0.5
 
 # ------------------------- Topics -------------------------
 def ensure_topics(broker, topics=None):
-    """Crea los topics que no existan (con una particion por pais) y amplia los que tengan
+    """Crea los topics que no existan (con NUM_PARTICIONES particiones) y amplia los que tengan
     menos particiones de las necesarias. Lanza excepcion si el broker no esta disponible."""
     from confluent_kafka.admin import AdminClient, NewPartitions, NewTopic
 
@@ -126,16 +173,16 @@ def ensure_topics(broker, topics=None):
 
     topics_existentes = admin.list_topics(timeout=TIMEOUT_LISTAR_TOPICS_S).topics  # falla si no hay broker
 
-    topics_nuevos = [NewTopic(topic, num_partitions=len(PAISES), replication_factor=REPLICAS_POR_TOPIC)
+    topics_nuevos = [NewTopic(topic, num_partitions=NUM_PARTICIONES, replication_factor=REPLICAS_POR_TOPIC)
                      for topic in topics if topic not in topics_existentes]
     if topics_nuevos:
         _esperar_resultados(admin.create_topics(topics_nuevos))
 
-    # Topics creados antes con una sola particion: se amplian a una por pais
-    particiones_a_ampliar = [NewPartitions(topic, len(PAISES))
+    # Topics creados antes con menos particiones: se amplian a NUM_PARTICIONES
+    particiones_a_ampliar = [NewPartitions(topic, NUM_PARTICIONES)
                              for topic in topics
                              if topic in topics_existentes
-                             and len(topics_existentes[topic].partitions) < len(PAISES)]
+                             and len(topics_existentes[topic].partitions) < NUM_PARTICIONES]
     if particiones_a_ampliar:
         _esperar_resultados(admin.create_partitions(particiones_a_ampliar))
 
@@ -165,25 +212,30 @@ class JsonProducer:
             print(f"[KAFKA] Error entregando mensaje a {mensaje.topic()}: {error}", flush=True)
 
     def send(self, topic, datos, pais):
-        """Publica 'datos' (JSON) en la particion del pais. Devuelve False si no se pudo encolar."""
+        """Publica 'datos' (JSON) con la estacion (idWS) como KEY; Kafka elige la particion a
+        partir de ella. Anade el campo "pais" al mensaje. Devuelve False si no se pudo encolar."""
         try:
-            particion = particion_del_pais(pais)
+            if not es_pais_valido(pais):
+                raise ValueError(f"pais desconocido: {pais!r} (validos: {', '.join(PAISES)})")
+            clave = clave_del_mensaje(datos, pais).encode("utf-8")
+            if isinstance(datos, dict):
+                datos = {**datos, "pais": pais}
             contenido = json.dumps(datos).encode("utf-8")
-            self._encolar(topic, contenido, particion)
+            self._encolar(topic, contenido, clave)
             self.productor.poll(0)
             return True
         except Exception as error:
             print(f"[KAFKA] No se pudo publicar en {topic} (pais {pais}): {error}", flush=True)
             return False
 
-    def _encolar(self, topic, contenido, particion):
+    def _encolar(self, topic, contenido, clave):
         try:
-            self.productor.produce(topic, contenido, partition=particion,
+            self.productor.produce(topic, contenido, key=clave,
                                    on_delivery=self._al_entregar)
         except BufferError:
             # Cola interna llena: se deja entregar un poco y se reintenta una vez
             self.productor.poll(SEGUNDOS_ESPERA_BUFFER_LLENO)
-            self.productor.produce(topic, contenido, partition=particion,
+            self.productor.produce(topic, contenido, key=clave,
                                    on_delivery=self._al_entregar)
 
     def flush(self):
@@ -209,11 +261,11 @@ class SinKafka:
 
 
 # ------------------------- Consumidor -------------------------
-def make_consumer(broker, topics, group_id, ready=None, durable=False, pais=None):
-    """Crea un consumer.
+def make_consumer(broker, topics, group_id, ready=None, durable=False):
+    """Crea un consumer suscrito (subscribe) a los topics, con todas sus particiones.
 
-    pais=None : se suscribe (subscribe) a TODAS las particiones de los topics (CENTRAL).
-    pais="ES" : lee SOLO la particion de ese pais en cada topic (Engine y FO).
+    Cada mensaje trae como key la estacion y el campo "pais": Engine y FO se quedan solo con
+    los de su pais (mensaje_es_del_pais) y CENTRAL los trata todos.
 
     durable=False: group.id con sufijo aleatorio -> solo mensajes nuevos (sin reprocesar
                    ordenes antiguas).
@@ -222,7 +274,7 @@ def make_consumer(broker, topics, group_id, ready=None, durable=False, pais=None
                    vez empieza por los mensajes nuevos).
 
     'ready' (un threading.Event) se activa cuando el consumer ya tiene sus particiones."""
-    from confluent_kafka import OFFSET_END, Consumer, TopicPartition
+    from confluent_kafka import Consumer
 
     if durable:
         grupo = group_id
@@ -234,28 +286,12 @@ def make_consumer(broker, topics, group_id, ready=None, durable=False, pais=None
                          "auto.offset.reset": "latest",
                          "enable.auto.commit": False})
 
-    if pais is None:
-        def al_asignar_particiones(consumer_asignado, particiones):
-            if ready is not None:
-                ready.set()
+    def al_asignar_particiones(consumer_asignado, particiones):
+        if ready is not None:
+            ready.set()
 
-        consumer.subscribe(topics, on_assign=al_asignar_particiones)
-        return consumer
-
-    # Particion fija del pais. Efimero: empieza por el final. Durable: sin offset explicito,
-    # asi que retoma el ultimo offset confirmado del grupo (o el final si el grupo es nuevo).
-    particion = particion_del_pais(pais)
-    asignaciones = []
-    for topic in topics:
-        if durable:
-            asignaciones.append(TopicPartition(topic, particion))
-        else:
-            asignaciones.append(TopicPartition(topic, particion, OFFSET_END))
-    consumer.assign(asignaciones)
-    if ready is not None:
-        ready.set()
+    consumer.subscribe(topics, on_assign=al_asignar_particiones)
     return consumer
-
 
 def confirmar(consumer, mensaje):
     """Confirma el offset de un mensaje YA procesado (consumers durables)."""

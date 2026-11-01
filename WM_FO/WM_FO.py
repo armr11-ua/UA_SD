@@ -30,7 +30,7 @@ from topics import (
     TOPIC_AVAILABLE_STATIONS, TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_REQUEST,
     TOPIC_IRRIGATION_SUMMARY, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
     TOPIC_REPLY_TO_IRRIGATION_REQUEST,
-    PAIS_POR_DEFECTO, PAISES, es_pais_valido,
+    PAIS_POR_DEFECTO, PAISES, es_pais_valido, mensaje_es_del_pais,
     JsonProducer, confirmar, ensure_topics, kafka_loads, make_consumer,
 )
 
@@ -110,7 +110,7 @@ class FieldOperator:
     def __init__(self, broker, operario, pais, puerto_web):
         self.broker = broker
         self.operario = str(operario)
-        self.pais = pais                         # el FO solo lee y escribe en la particion de su pais
+        self.pais = pais                         # el FO solo procesa los mensajes de su pais
         self.puerto_web = puerto_web
 
         self.lock = threading.RLock()
@@ -170,15 +170,14 @@ class FieldOperator:
                     self.broker,
                     [TOPIC_PROGRESS_OF_IRRIGATION_REQUEST, TOPIC_REPLY_TO_IRRIGATION_REQUEST,
                      TOPIC_IRRIGATION_FLOW_READING, TOPIC_AVAILABLE_STATIONS],
-                    f"{GROUP_OPERATOR_EVENTS}-{self.operario}", self.particiones_general_asignadas,
-                    pais=self.pais)
+                    f"{GROUP_OPERATOR_EVENTS}-{self.operario}", self.particiones_general_asignadas)
 
                 # Tickets: grupo FIJO por operario y offsets confirmados => si el FO se cierra
                 # durante un riego, al volver ve el resultado de su servicio
                 self.consumidor_tickets = make_consumer(
                     self.broker, [TOPIC_IRRIGATION_SUMMARY],
                     f"{GROUP_OPERATOR_SUMMARIES}-{self.operario}",
-                    self.particiones_tickets_asignadas, durable=True, pais=self.pais)
+                    self.particiones_tickets_asignadas, durable=True)
                 return
             except Exception as error:
                 self.escribir_log(f"Broker Kafka no disponible ({error}), reintentando en "
@@ -230,8 +229,11 @@ class FieldOperator:
                 continue
 
             topic = mensaje_kafka.topic()
+            datos = kafka_loads(mensaje_kafka)
+            if not mensaje_es_del_pais(mensaje_kafka, datos, self.pais):
+                continue        # mensaje de otro pais: no es para este operario
             try:
-                self.procesar_mensaje(topic, kafka_loads(mensaje_kafka))
+                self.procesar_mensaje(topic, datos)
             except Exception as error:
                 self.escribir_log(f"Error procesando mensaje de {topic}: {error}")
 

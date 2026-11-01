@@ -4,8 +4,8 @@ Uso: python WM_Central.py <puerto_sockets> <broker_ip:puerto> [fichero_bd]
 
 - Servidor de sockets para los Monitores (registro/autenticacion, heartbeat, fugas).
 - Kafka (confluent_kafka): peticiones de operarios, estado/consumo/tickets de las WS, ordenes a las WS.
-  Cada topic tiene una particion por pais: CENTRAL las lee todas y contesta siempre en la
-  particion del pais de la WS / del operario (ver topics.py).
+  Cada mensaje lleva como key la estacion (idWS) y el campo "pais": CENTRAL lo lee todo, sabe de
+  que pais viene cada mensaje y contesta siempre con el pais de la WS / del operario (ver topics.py).
 - BD SQLite (BD/WM_BD.py): WS, operarios e historico de riegos.
 - Panel de monitorizacion web en el puerto de la variable de entorno PORT (por defecto 8080).
 """
@@ -38,7 +38,7 @@ from topics import (
     TOPIC_IRRIGATION_REQUEST, TOPIC_IRRIGATION_SUMMARY, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
     TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_COMMAND,
     TOPIC_STATION_STATUS,
-    PAISES, es_pais_valido, pais_de_la_particion,
+    PAISES, es_pais_valido, pais_del_mensaje,
     JsonProducer, SinKafka, confirmar, ensure_topics, kafka_loads, make_consumer,
 )
 
@@ -78,7 +78,7 @@ ORDENES_A_LA_WS = {
 class EstacionRiego:
     id: str
     ubicacion: str
-    # Pais (decide la particion de Kafka). None = WS de la BD que aun no ha conectado: el pais se
+    # Pais (va en el campo "pais" de los mensajes de Kafka). None = WS de la BD que aun no ha conectado: el pais se
     # fija cuando su Monitor se registra y se mantiene mientras CENTRAL siga en marcha
     pais: Optional[str] = None
     conexion: Optional[socket.socket] = None          # socket del Monitor (None si no esta conectado)
@@ -413,8 +413,8 @@ class Central:
 
     def procesar_mensaje_kafka(self, mensaje_kafka):
         topic = mensaje_kafka.topic()
-        pais = pais_de_la_particion(mensaje_kafka.partition())    # la particion dice de que pais viene
         datos = kafka_loads(mensaje_kafka)
+        pais = pais_del_mensaje(mensaje_kafka, datos)    # el mensaje dice de que pais viene
         if pais is None or not isinstance(datos, dict):
             return
 
