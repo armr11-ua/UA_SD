@@ -27,7 +27,7 @@ from protocol import (
     handshake, receive_message, send_message,
 )
 from topics import (
-    AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START,
+    AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START, CMD_STOP,
     DISPONIBLE, FUERA_DE_SERVICIO, REGANDO, RIEGO_COMPLETADO, RIEGO_INTERRUMPIDO,
     GROUP_STATION_ENGINE,
     TOPIC_IRRIGATION_FINISHED, TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_REQUEST,
@@ -59,6 +59,7 @@ CAUDAL_MAXIMO_LPM = 12.0
 # ------------------------- Motivos de fin de riego (van en el ticket) -------------------------
 MOTIVO_LIMITE_TIEMPO = "LIMITE_TIEMPO"
 MOTIVO_FIN_MANUAL = "FIN_MANUAL"
+MOTIVO_PARADA = "PARADA"                    # boton "Parar riego" de CENTRAL o del operario
 MOTIVO_FUGA = "FUGA"
 MOTIVO_BLOQUEO_CENTRAL = "BLOQUEO_CENTRAL"
 MOTIVO_MONITOR_CAIDO = "MONITOR_CAIDO"
@@ -315,6 +316,8 @@ class Motor:
             operario = str(orden.get("idOperator", "?"))
             limite_s = float(orden.get("limite", LIMITE_RIEGO_POR_DEFECTO_S))
             self.iniciar_riego(operario, limite_s)
+        elif comando == CMD_STOP:
+            self.parar_riego()
         elif comando == CMD_BLOCK:
             self.bloquear()
         elif comando == CMD_ACTIVATE:
@@ -425,6 +428,13 @@ class Motor:
                           f"{ticket['volumen']} L en {ticket['duracion']} s")
         self.enviar_estado()
         return True
+
+    def parar_riego(self):
+        """Orden STOP de CENTRAL: cierra el grifo (envia el ticket) y la WS queda DISPONIBLE."""
+        if self.terminar_riego(RIEGO_COMPLETADO, MOTIVO_PARADA):
+            self.escribir_log("Riego PARADO por orden de CENTRAL")
+        else:
+            self.escribir_log("Orden de parada recibida, pero no hay riego en curso")
 
     def bloquear(self):
         """Orden BLOCK de CENTRAL: corta el riego en curso y deja la WS fuera de servicio."""

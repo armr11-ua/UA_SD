@@ -21,7 +21,8 @@ TOPICS (nombre -> quien produce -> quien consume)
   irrigation-request               FO / Engine  -> CENTRAL       peticion de riego
   progress-of-irrigation-request   CENTRAL              -> FO, Engine    pasos de la autorizacion
   reply-to-irrigation-request      CENTRAL              -> FO, Engine    autorizacion YES / NO
-  station-command                  CENTRAL              -> Engine        START / BLOCK / ACTIVATE
+  stop-irrigation-request          FO                   -> CENTRAL       parar un riego en curso
+  station-command                  CENTRAL              -> Engine        START / STOP / BLOCK / ACTIVATE
   reply-to-station-command         Engine               -> CENTRAL       la WS acepta o rechaza el START
   station-status                   Engine               -> CENTRAL       estado (cambios + keep-alive)
   irrigation-flow-reading          Engine               -> CENTRAL, FO   caudal/volumen cada segundo
@@ -108,6 +109,7 @@ def mensaje_es_del_pais(mensaje, datos, pais):
 TOPIC_IRRIGATION_REQUEST = "irrigation-request"
 TOPIC_PROGRESS_OF_IRRIGATION_REQUEST = "progress-of-irrigation-request"
 TOPIC_REPLY_TO_IRRIGATION_REQUEST = "reply-to-irrigation-request"
+TOPIC_STOP_IRRIGATION_REQUEST = "stop-irrigation-request"   # el operario pide parar su riego
 
 # Ordenes de CENTRAL a las WS y su respuesta
 TOPIC_STATION_COMMAND = "station-command"
@@ -126,7 +128,8 @@ ALL_TOPICS = [TOPIC_IRRIGATION_REQUEST, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
               TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_STATION_COMMAND,
               TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_STATUS,
               TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_FINISHED,
-              TOPIC_IRRIGATION_SUMMARY, TOPIC_AVAILABLE_STATIONS]
+              TOPIC_IRRIGATION_SUMMARY, TOPIC_AVAILABLE_STATIONS,
+              TOPIC_STOP_IRRIGATION_REQUEST]
 
 # ------------------------- Grupos de consumidores -------------------------
 GROUP_CENTRAL_EVENTS = "central-events"                                 # efimero
@@ -137,6 +140,7 @@ GROUP_OPERATOR_SUMMARIES = "operator-summaries"                         # durabl
 
 # ------------------------- Ordenes del topic station-command -------------------------
 CMD_START = "START"
+CMD_STOP = "STOP"          # parar el riego en curso: la WS queda DISPONIBLE (no la bloquea)
 CMD_BLOCK = "BLOCK"
 CMD_ACTIVATE = "ACTIVATE"
 

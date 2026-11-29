@@ -31,13 +31,13 @@ from protocol import (
     mensaje, receive_message, send_message,
 )
 from topics import (
-    AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START, DENEGADO,
+    AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START, CMD_STOP, DENEGADO,
     DESCONECTADA, DISPONIBLE, FUERA_DE_SERVICIO, FUGA, REGANDO,
     GROUP_CENTRAL_EVENTS, GROUP_CENTRAL_FINISHED_IRRIGATIONS,
     TOPIC_AVAILABLE_STATIONS, TOPIC_IRRIGATION_FINISHED, TOPIC_IRRIGATION_FLOW_READING,
     TOPIC_IRRIGATION_REQUEST, TOPIC_IRRIGATION_SUMMARY, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
     TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_COMMAND,
-    TOPIC_STATION_STATUS,
+    TOPIC_STATION_STATUS, TOPIC_STOP_IRRIGATION_REQUEST,
     PAISES, es_pais_valido, pais_del_mensaje,
     JsonProducer, SinKafka, confirmar, ensure_topics, kafka_loads, make_consumer,
 )
@@ -66,6 +66,7 @@ OPERARIO_CENTRAL = "CENTRAL"        # operario que representa a las ordenes manu
 
 # Ordenes del panel que se envian tal cual a la WS: orden -> (comando Kafka, texto del log)
 ORDENES_A_LA_WS = {
+    "stop": (CMD_STOP, "PARAR RIEGO"),
     "block": (CMD_BLOCK, "BLOQUEAR"),
     "activate": (CMD_ACTIVATE, "ACTIVAR"),
 }
@@ -148,6 +149,7 @@ class Central:
         # Que hacer con cada mensaje de Kafka segun su topic: manejador(datos, pais)
         self.manejadores_kafka = {
             TOPIC_IRRIGATION_REQUEST: self.recibir_peticion_de_riego,
+            TOPIC_STOP_IRRIGATION_REQUEST: self.recibir_peticion_de_parada,
             TOPIC_STATION_STATUS: self.recibir_estado,
             TOPIC_IRRIGATION_FLOW_READING: self.recibir_consumo,
             TOPIC_REPLY_TO_STATION_COMMAND: self.recibir_confirmacion,
@@ -358,7 +360,7 @@ class Central:
                 # Mensajes efimeros de TODOS los paises: solo interesan los nuevos
                 consumidor_general = make_consumer(
                     self.broker,
-                    [TOPIC_IRRIGATION_REQUEST, TOPIC_STATION_STATUS,
+                    [TOPIC_IRRIGATION_REQUEST, TOPIC_STOP_IRRIGATION_REQUEST, TOPIC_STATION_STATUS,
                      TOPIC_IRRIGATION_FLOW_READING, TOPIC_REPLY_TO_STATION_COMMAND],
                     GROUP_CENTRAL_EVENTS, threading.Event())
 
@@ -531,6 +533,25 @@ class Central:
             estacion.autorizacion_pendiente = False
             estacion.operario = ""
         self.denegar_riego(operario, ws_id, pais, "La WS no responde")
+
+    def recibir_peticion_de_parada(self, datos, pais):
+        """stop-irrigation-request: el operario quiere parar su riego. Solo puede parar el
+        riego que el mismo esta haciendo; si es asi se envia STOP a la WS."""
+        operario = str(datos.get("idOperator", "?"))
+        ws_id = str(datos.get("idWS", ""))
+
+        with self.lock:
+            estacion = self.estacion_del_pais(ws_id, pais)
+            puede_parar = estacion is not None and estacion.operario_si_esta_regando() == operario
+
+        if not puede_parar:
+            self.avisar_operario(operario, ws_id, pais,
+                                 "No se puede parar: no tienes un riego en curso en esa WS")
+            return
+
+        self.productor.send(TOPIC_STATION_COMMAND, {"cmd": CMD_STOP, "idWS": ws_id}, pais)
+        self.productor.flush()
+        self.avisar_operario(operario, ws_id, pais, "Orden de parada enviada a la estacion")
 
     def recibir_confirmacion(self, datos, pais):
         """Respuesta de la WS a un START: autoriza o deniega el riego al operario."""
@@ -802,13 +823,30 @@ HTML = r"""<!doctype html>
       color: #bfe8c8;
       white-space: pre-wrap;
     }
+
+    /* Aviso de que el panel no recibe datos de WM_Central (los datos se atenuan) */
+    #sin-conexion {
+      display: none;
+      margin-bottom: 12px;
+      padding: 10px 14px;
+      border-radius: 6px;
+      background: #8b1e1e;
+      border: 1px solid #cc2244;
+      font-weight: 600;
+    }
+    body.desconectado .resumen,
+    body.desconectado .contenedor-tabla,
+    body.desconectado #registro { opacity: .35; }
   </style>
 </head>
 <body>
   <h1>WM_Central <span>· Irrigation Monitoring Panel</span></h1>
 
+  <div id="sin-conexion"></div>
+
   <div class="barra">
     <button onclick="enviarOrden('start', false)">Iniciar riego</button>
+    <button onclick="enviarOrden('stop', false)">Parar riego</button>
     <button onclick="enviarOrden('block', false)">Bloquear WS</button>
     <button onclick="enviarOrden('activate', false)">Activar WS</button>
     <span style="width:12px"></span>
@@ -933,12 +971,56 @@ HTML = r"""<!doctype html>
       actualizar();
     }
 
-    async function actualizar() {
+    // ------------------ Resiliencia: el panel avisa si WM_Central no contesta ------------------
+    const TIMEOUT_PETICION_MS = 2000;
+    let ultimaActualizacionCorrecta = null;
+    let actualizacionEnCurso = false;
+
+    /** fetch con limite de tiempo: si WM_Central no contesta en 2 s, se da por caida. */
+    async function pedir(url, opciones) {
+      const controlador = new AbortController();
+      const temporizador = setTimeout(() => controlador.abort(), TIMEOUT_PETICION_MS);
       try {
-        const respuesta = await fetch('/api/state');
+        const respuesta = await fetch(url, { ...opciones, signal: controlador.signal });
+        if (!respuesta.ok) {
+          throw new Error('HTTP ' + respuesta.status);
+        }
+        return respuesta;
+      } finally {
+        clearTimeout(temporizador);
+      }
+    }
+
+    function mostrarConexion(conectado) {
+      const aviso = document.getElementById('sin-conexion');
+      if (conectado) {
+        aviso.style.display = 'none';
+        document.body.classList.remove('desconectado');
+        return;
+      }
+      let texto = 'Sin conexión con WM_Central: los datos mostrados NO están actualizados.';
+      if (ultimaActualizacionCorrecta) {
+        texto += ' Última actualización: ' + ultimaActualizacionCorrecta.toLocaleTimeString('es-ES');
+      }
+      aviso.textContent = texto;
+      aviso.style.display = 'block';
+      document.body.classList.add('desconectado');
+    }
+
+    async function actualizar() {
+      if (actualizacionEnCurso) {
+        return;     // la anterior aun no ha terminado
+      }
+      actualizacionEnCurso = true;
+      try {
+        const respuesta = await pedir('/api/state');
         pintar(await respuesta.json());
+        ultimaActualizacionCorrecta = new Date();
+        mostrarConexion(true);
       } catch (error) {
-        // Sin conexión con Central: se mantiene lo que ya se estaba mostrando
+        mostrarConexion(false);     // WM_Central caida o sin responder: se avisa y se atenuan los datos
+      } finally {
+        actualizacionEnCurso = false;
       }
     }
 
@@ -952,11 +1034,15 @@ HTML = r"""<!doctype html>
         return;
       }
 
-      await fetch('/api/cmd', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cmd: orden, target: objetivo }),
-      });
+      try {
+        await pedir('/api/cmd', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cmd: orden, target: objetivo }),
+        });
+      } catch (error) {
+        alert('No se pudo enviar la orden: sin conexión con WM_Central');
+      }
       actualizar();
     }
 
@@ -1019,7 +1105,7 @@ def crear_manejador_http(central):
                 datos = json.loads(self.rfile.read(longitud))
                 comando = datos["cmd"]
                 objetivo = str(datos["target"])
-                if comando not in ("start", "block", "activate"):
+                if comando not in ("start", "stop", "block", "activate"):
                     raise ValueError("comando desconocido")
             except Exception:
                 return self.responder(400, b"bad request", "text/plain")

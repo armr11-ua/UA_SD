@@ -23,13 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from confluent_kafka import KafkaError, KafkaException
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
-# El FO solo habla Kafka: no necesita protocolos.py (sockets)
 from topics import (
     AUTORIZADO, REGANDO,
     GROUP_OPERATOR_EVENTS, GROUP_OPERATOR_SUMMARIES,
     TOPIC_AVAILABLE_STATIONS, TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_REQUEST,
     TOPIC_IRRIGATION_SUMMARY, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
-    TOPIC_REPLY_TO_IRRIGATION_REQUEST,
+    TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_STOP_IRRIGATION_REQUEST,
     PAIS_POR_DEFECTO, PAISES, es_pais_valido, mensaje_es_del_pais,
     JsonProducer, confirmar, ensure_topics, kafka_loads, make_consumer,
 )
@@ -74,6 +73,7 @@ SERVICIO_CANCELADO = "CANCELADO"
 MOTIVOS_LEGIBLES = {
     "LIMITE_TIEMPO": "limite de tiempo alcanzado",
     "FIN_MANUAL": "finalizado desde la estacion",
+    "PARADA": "riego parado (boton Parar)",
     "FUGA": "fuga detectada en la estacion",
     "BLOQUEO_CENTRAL": "estacion bloqueada por CENTRAL",
     "ENGINE_CERRADO": "estacion apagada",
@@ -431,6 +431,28 @@ class FieldOperator:
         self.escribir_log(texto_log)
         return True, f"Peticion enviada para la WS {ws_id}"
 
+    def parar(self, ws_id):
+        """Pide a CENTRAL que pare el riego de este operario en esa WS (CENTRAL envia STOP a la
+        WS). Devuelve (se_envio, mensaje_para_el_operario)."""
+        ws_id = str(ws_id).strip()
+        with self.lock:
+            riego = self.riegos.get(ws_id)
+            esta_regando = riego is not None and riego.estado == RIEGO_REGANDO
+        if not esta_regando:
+            return False, f"No tienes un riego en curso en la WS {ws_id}"
+        if not self.kafka_conectado:
+            return False, "Sin conexion con Kafka todavia"
+        if not self.central_esta_viva():
+            return False, "Imposible conectar con WM_Central"
+
+        peticion = {"idOperator": self.operario, "idWS": ws_id}
+        if not self.productor.send(TOPIC_STOP_IRRIGATION_REQUEST, peticion, self.pais):
+            return False, "No se pudo enviar la peticion a Kafka"
+        self.productor.flush()
+
+        self.escribir_log(f"Peticion de PARADA enviada a CENTRAL para la WS {ws_id}")
+        return True, f"Parando el riego de la WS {ws_id}..."
+
     def descartar_solicitudes_sin_respuesta(self):
         """Quita las peticiones a las que CENTRAL no ha respondido a tiempo."""
         descartadas = []
@@ -785,6 +807,18 @@ HTML = r"""<!doctype html>
       display: none;
       max-width: 90%;
     }
+
+    /* Aviso de que el panel no recibe datos del FO (los datos se atenuan) */
+    #sin-conexion {
+      display: none;
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      border-radius: 6px;
+      background: #8b1e1e;
+      border: 1px solid #cc2244;
+      font-weight: 600;
+    }
+    body.desconectado .rejilla { opacity: .35; }
   </style>
 </head>
 <body>
@@ -795,6 +829,8 @@ HTML = r"""<!doctype html>
       <span class="indicador" id="indicador-central">CENTRAL</span>
     </div>
   </header>
+
+  <div id="sin-conexion"></div>
 
   <div class="rejilla">
     <section>
@@ -884,7 +920,7 @@ HTML = r"""<!doctype html>
 
     async function enviar(url, cuerpo) {
       try {
-        const respuesta = await fetch(url, {
+        const respuesta = await pedir(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(cuerpo || {}),
@@ -904,6 +940,10 @@ HTML = r"""<!doctype html>
         return;
       }
       enviar('/api/solicitar', { idWS: id, tiempo: segundos || '' });
+    }
+
+    function pararRiego(idDeLaWS) {
+      enviar('/api/parar', { idWS: idDeLaWS });
     }
 
     function cancelarLista() {
@@ -959,12 +999,15 @@ HTML = r"""<!doctype html>
       }
 
       let detalle = '';
+      let botonParar = '';
       if (riego.estado === 'REGANDO') {
         detalle = `<div class="detalle">Caudal: ${riego.caudal} L/min · Volumen: ${riego.volumen} L · Tiempo: ${riego.duracion} s</div>`;
+        botonParar = `<button style="float:right" onclick="pararRiego('${escapar(riego.idWS)}')">Parar riego</button>`;
       }
 
       return `
         <div class="tarjeta ${riego.estado}">
+          ${botonParar}
           <b>WS ${escapar(riego.idWS)}</b> · ${textoDelEstado}
           ${detalle}
         </div>`;
@@ -1043,12 +1086,64 @@ HTML = r"""<!doctype html>
       pintarRegistro(estado);
     }
 
-    async function actualizar() {
+    // ------------------ Resiliencia: el panel avisa si el FO no contesta ------------------
+    const TIMEOUT_PETICION_MS = 2000;
+    let ultimaActualizacionCorrecta = null;
+    let actualizacionEnCurso = false;
+
+    /** fetch con limite de tiempo: si el FO no contesta en 2 s, se da por caido. */
+    async function pedir(url, opciones) {
+      const controlador = new AbortController();
+      const temporizador = setTimeout(() => controlador.abort(), TIMEOUT_PETICION_MS);
       try {
-        const respuesta = await fetch('/api/state');
-        pintar(await respuesta.json());
+        return await fetch(url, { ...opciones, signal: controlador.signal });
+      } finally {
+        clearTimeout(temporizador);
+      }
+    }
+
+    function mostrarConexion(conectado) {
+      const aviso = document.getElementById('sin-conexion');
+      if (conectado) {
+        aviso.style.display = 'none';
+        document.body.classList.remove('desconectado');
+        return;
+      }
+      let texto = 'Sin conexión con el FO: los datos mostrados NO están actualizados.';
+      if (ultimaActualizacionCorrecta) {
+        texto += ' Última actualización: ' + ultimaActualizacionCorrecta.toLocaleTimeString('es-ES');
+      }
+      aviso.textContent = texto;
+      aviso.style.display = 'block';
+      document.body.classList.add('desconectado');
+
+      // Los riegos en curso ya no son fiables: no se muestran como si siguieran regando
+      document.getElementById('riegos').innerHTML = '';
+      document.getElementById('riegos-vacio').textContent = 'Sin datos: no hay conexión con el FO.';
+      document.getElementById('riegos-vacio').style.display = 'block';
+      pintarIndicador('indicador-kafka', false, '', 'Kafka: desconocido');
+      pintarIndicador('indicador-central', false, '', 'CENTRAL: desconocido');
+    }
+
+    async function actualizar() {
+      if (actualizacionEnCurso) {
+        return;     // la anterior aun no ha terminado
+      }
+      actualizacionEnCurso = true;
+      try {
+        const respuesta = await pedir('/api/state');
+        if (!respuesta.ok) {
+          throw new Error('HTTP ' + respuesta.status);
+        }
+        const estado = await respuesta.json();
+        document.getElementById('riegos-vacio').textContent = 'No tienes ningún riego en curso.';
+        pintar(estado);
+        ultimaActualizacionCorrecta = new Date();
+        mostrarConexion(true);
       } catch (error) {
-        // Sin conexión con la aplicación: se mantiene lo que ya se estaba mostrando
+        mostrarConexion(false);     // FO caido o sin responder: se avisa y se atenuan los datos
+      } finally {
+        actualizacionEnCurso = false;
       }
     }
 
@@ -1113,6 +1208,8 @@ def crear_manejador_http(fo):
 
             if self.path == "/api/solicitar":
                 ok, texto = fo.solicitar(datos.get("idWS", ""), datos.get("tiempo"))
+            elif self.path == "/api/parar":
+                ok, texto = fo.parar(datos.get("idWS", ""))
             elif self.path == "/api/servicios":
                 servicios = fo.parsear_servicios(str(datos.get("texto", "")))
                 ok, texto = fo.lanzar_servicios(servicios)

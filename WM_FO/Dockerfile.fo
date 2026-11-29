@@ -1,5 +1,8 @@
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1
+# Hora de España (CET/CEST, cambio de hora incluido). Sin esto el contenedor va en UTC (1 h menos).
+# Se escribe la regla completa para no depender del paquete tzdata, que la imagen slim puede no traer.
+ENV TZ=CET-1CEST,M3.5.0,M10.5.0/3
 WORKDIR /app
 RUN pip install --no-cache-dir confluent-kafka
 # El FO solo habla Kafka: no necesita protocolos.py
