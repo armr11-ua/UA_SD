@@ -117,19 +117,21 @@ TOPIC_REPLY_TO_STATION_COMMAND = "reply-to-station-command"
 
 # Lo que publican las WS
 TOPIC_STATION_STATUS = "station-status"
-TOPIC_IRRIGATION_FLOW_READING = "irrigation-flow-reading"
+TOPIC_IRRIGATION_FLOW_READING = "irrigation-flow-reading" #el engine manda el caudal cifrado y central "lo recibe" (suscrita)
 TOPIC_IRRIGATION_FINISHED = "irrigation-finished"          # DURABLE
 
 # Lo que publica CENTRAL para los operarios
 TOPIC_IRRIGATION_SUMMARY = "irrigation-summary"            # DURABLE
 TOPIC_AVAILABLE_STATIONS = "available-stations"
+TOPIC_FLOW_OPERATORS = "irrigation-flow-to-operator" #Central republica el caudal para los FO, descifrado
+
 
 ALL_TOPICS = [TOPIC_IRRIGATION_REQUEST, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
               TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_STATION_COMMAND,
               TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_STATUS,
               TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_FINISHED,
               TOPIC_IRRIGATION_SUMMARY, TOPIC_AVAILABLE_STATIONS,
-              TOPIC_STOP_IRRIGATION_REQUEST]
+              TOPIC_STOP_IRRIGATION_REQUEST, TOPIC_FLOW_OPERATORS]
 
 # ------------------------- Grupos de consumidores -------------------------
 GROUP_CENTRAL_EVENTS = "central-events"                                 # efimero
