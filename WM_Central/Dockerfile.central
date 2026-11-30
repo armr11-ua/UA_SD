@@ -4,7 +4,7 @@ ENV PYTHONUNBUFFERED=1
 # Se escribe la regla completa para no depender del paquete tzdata, que la imagen slim puede no traer.
 ENV TZ=CET-1CEST,M3.5.0,M10.5.0/3
 WORKDIR /app
-RUN pip install --no-cache-dir confluent-kafka && mkdir -p /data
+RUN pip install --no-cache-dir confluent-kafka cryptography && mkdir -p /data
 # Central usa sockets (protocolos.py) y Kafka (topics.py)
 COPY protocol.py topics.py ./
 COPY BD/ ./BD/
