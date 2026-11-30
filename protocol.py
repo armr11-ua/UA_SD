@@ -48,6 +48,16 @@ HEALTH = "HEALTH"            # Monitor -> Engine: HEALTH#CENTRAL_OK | HEALTH#CEN
 CENTRAL_OK = "CENTRAL_OK"    #   (el Monitor le cuenta al Engine si Central esta alcanzable)
 CENTRAL_KO = "CENTRAL_KO"    # Engine -> Monitor: OK | KO
 
+#-------------------------Autenticacion con credenciales----------------------------------
+AUTH = "AUTH"
+AUTH_OK = "AUTH_OK" 
+AUTH_KO = "AUTH_KO"
+CLAVE_REVOCADA = "CLAVE_REVOCADA"
+BAJA = "BAJA"
+CLAVE = "CLAVE"
+
+
+
 
 def mensaje(*campos) -> str:
     """mensaje(REGISTER, 1, 'Parque') -> 'REGISTER#1#Parque'."""
