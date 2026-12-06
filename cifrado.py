@@ -61,10 +61,19 @@ def desenvolver(clave, sobre: dict) -> dict:
         raise ValueError("el idWS del sobre no coincide con el del contenido")
     return datos
 
-#
+#cifra cada mensaje con la clave ACTUAL de la WS
 class ProductorCifrado:
     def __init__(self, productor, obtener_clave):
         self,productor = productor
         self.obtener_clave = obtener_clave
 
+    def send(self, topic, datos, pais):
+        clave = self.obtener_clave()
+        if clave is None:
+            print(f"[CIFRADO] Sin clave de sesion: mensaje a {topic} descartado", flush=True)
+            return False
+        return self.productor.send(topic, envolver(clave, datos) pais)
+    
+    def flush(self):
+        self.productor.flush()
         
