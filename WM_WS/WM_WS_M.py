@@ -21,7 +21,10 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from protocol import (
     CENTRAL_KO, CENTRAL_OK, HB, HEALTH, ID, LEAK, OK, RECOVERED, REGISTER, REGISTER_OK, SEP,
     accept_handshake, end_session, handshake, mensaje, receive_message, request, send_message,
+    AUTH, AUTH_OK, BAJA, CLAVE, CLAVE_REVOCADA, KO
 )
+import json
+from cifrado import clave_desde_credencial, crear_prueba, descifrar_texto
 from topics import PAIS_POR_DEFECTO, PAISES, es_pais_valido    # solo la lista de paises: el Monitor no usa Kafka
 
 # ------------------------- Tiempos (segundos) -------------------------
@@ -53,6 +56,16 @@ class Monitor:
         self.registrado_en_central = threading.Event()   # se activa la primera vez que Central nos acepta
         self.central_alcanzable = threading.Event()      # hay sesion activa con Central ahora mismo
 
+        self.directorio_estado = os.environ.get("WS_STATE_DIR", ".")
+        self.credencial = self.cargar_credencial() #la da WM_Registry
+        self.clave = None #clave de sesion q da central
+        self.version_clave = 0 #+1 cada vez q Central asigna una clave
+        self.permiso_para_autenticar = threading.Event() #- si central revoca, + la op 3 
+        self.permiso_para_autenticar.set()
+        self.ip_declarada = os.environ.get("HOST_IP", "")
+
+
+
     def escribir_log(self, texto):
         print(f"[WS_M {self.ws_id}] {texto}", flush=True)
 
@@ -61,6 +74,7 @@ class Monitor:
         """Hilo: conecta con Central, se registra y le envia mensajes/latidos. Si la conexion
         se pierde, reintenta indefinidamente."""
         while True:
+            self.permiso_para_autenticar.wait()     # R2: tras una revocacion se espera a la opcion 3
             sock = None
             try:
                 sock = socket.create_connection((self.central_ip, self.central_puerto),
@@ -91,14 +105,27 @@ class Monitor:
             time.sleep(ESPERA_TRAS_PERDER_CENTRAL_S)
 
     def registrarse_en_central(self, sock):
-        """Envia REGISTER. Devuelve True si Central acepta (y deja sincronizado el estado)."""
-        respuesta = request(sock, mensaje(REGISTER, self.ws_id, self.ubicacion, self.pais))
+       # """Envia REGISTER. Devuelve True si Central acepta (y deja sincronizado el estado)."""
+        #respuesta = request(sock, mensaje(REGISTER, self.ws_id, self.ubicacion, self.pais))
 
-        if not respuesta.startswith(REGISTER_OK):
+        #if not respuesta.startswith(REGISTER_OK):
+         #   self.central_alcanzable.clear()
+          #  self.escribir_log(f"Autenticacion rechazada por CENTRAL: {respuesta}. Reintentando en 5 s...")
+           # return False
+
+        if not self.credencial:
+            self.escribir_log("Sin credencial: date de alta en WM_Registry (opcion 1)")
+            return False
+        prueba = crear_prueba(self.credencial, self.ws_id)
+        respuesta = request(sock, mensaje(AUTH, self.ws_id, self.pais, prueba, self.ip_declarada))
+        if not respuesta.startswith(AUTH_OK + SEP):
             self.central_alcanzable.clear()
             self.escribir_log(f"Autenticacion rechazada por CENTRAL: {respuesta}. Reintentando en 5 s...")
             return False
-
+        clave_cifrada = respuesta.split(SEP, 1)[1]
+        self.clave = descifrar_texto(clave_desde_credencial(self.credencial), clave_cifrada)
+        self.version_clave += 1
+        
         self.escribir_log(f"Autenticado y registrado en CENTRAL ({self.central_ip}:{self.central_puerto})")
 
         # Lo pendiente de antes de la caida ya no vale: se re-sincroniza el estado actual
@@ -219,6 +246,61 @@ def leer_puerto(texto, nombre):
         sys.exit(1)
     return puerto
 
+#----------------------------- Credencial -------------------------
+def ruta_credencial(self):
+    return os.path.join(self.directorio_estado, f"ws_{self.ws_id}_credencial.json")
+
+def cargar_credencial(self):
+    try:
+        with open(self.ruta_credencial(), encoding="utf-8") as fichero:
+            return json.load(fichero).get("credencial")
+    except (OSError, ValueError):
+        return None
+
+def alta_en_registry(self):
+    try:
+        codigo, datos = cliente_registry.dar_de_alta(self.ws_id, self.ubicacion, self.pais)
+    except OSError as error:
+        return self.escribir_log(f"Imposible conectar con WM_Registry ({error})")
+    if codigo == 201:
+        self.guardar_credencial(datos["credencial"])
+        self.escribir_log("Alta en WM_Registry correcta. Credencial guardada (no se muestra)")
+
+
+def baja_en_registry(self):
+    if not self.credencial:
+        return self.escribir_log("No hay credencial: la WS no está dada de alta")
+    try:
+        codigo, datos = cliente_registry.dar_de_bajo(self.ws_id, self.credencial)
+    except OSError as error:
+        return self.escribir_log(f"Imposible conectar con WM_Registry ({error})")
+    if codigo == 200:
+        try:
+            os.remove(self.ruta_credencial())
+        except OSError:
+            pass
+        self.credencial = None
+        self.escribir_log("Baja en WM_Registry correcta")
+    else:
+        self.escribir_log(f"Baja rechazada: {codigo} {datos}")
+    
+def reautenticar(self):
+    self.escribir_log("Re-autenticando en CENTRAL para obtener claves nuevas...")
+    self.permiso_para_autenticar.set()
+
+def menu(self):
+    acciones = {"1": self.alta_en_registry, "2": self.baja_en_registry, "3": self.reautenticar}
+    print("\n1) Alta en Registry    2) Baja en Registry    3) Re-autenticar en CENTRAL", flush=True)
+    while True:
+        try:
+            opcion = input().strip()
+        except EOFError: #docker sin tty
+            if os.environ.get("AUTO_ALTA_REGISTRY") == "1" and not self.credencial:
+                self.alta_en_registry()
+            threading.Event().wait() #sigue como servicio
+        accion = acciones.get(opcion)
+        if accion:
+            accion() 
 
 def main():
     if len(sys.argv) < 5:
