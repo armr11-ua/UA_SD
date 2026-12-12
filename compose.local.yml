@@ -1,4 +1,5 @@
 #   docker compose -f compose.local.yml up --build
+#   Menu del Monitor (alta / baja / re-autenticar):  docker attach wm-ws1-monitor   (salir: Ctrl+P Ctrl+Q)
 services:
   broker:
     image: apache/kafka:latest
@@ -23,7 +24,7 @@ services:
       KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
       CLUSTER_ID: "gTBb85_WRXu6oQgq-brTQw"
 
-  central:
+  central:                       # Central + Registry (start_core.sh)
     build:
       context: .
       dockerfile: WM_Central/Dockerfile.central
@@ -33,12 +34,16 @@ services:
       KAFKA_BROKER: broker:29092
       CENTRAL_PORT: 9098
       PORT: 8080
-      # AUTO_ALTA: 0   # 0 = solo acepta WS ya registradas en la BD
+      API_KEY: ${API_KEY:-clave-local}
+      REGISTRY_KEY_FILE: /run/secrets/registry.key
+      # REGISTRY_MTLS: "1"       # opcional (Parte 4.10)
     ports:
       - 9098:9098
       - 8080:8080
+      - 8443:8443
     volumes:
       - central_data:/data
+      - ./certs/registry.key:/run/secrets/registry.key:ro
     depends_on:
       - broker
 
@@ -49,8 +54,18 @@ services:
     image: wm-ws
     container_name: wm-ws1-monitor
     command: ["WM_WS/WM_WS_M.py", "7001", "central", "9098", "1", "Parque-Norte"]
+    stdin_open: true             # menu 1/2/3
+    tty: true
     environment:
       PAIS: ES
+      WS_STATE_DIR: /state       # la credencial persiste aunque se borre el contenedor
+      REGISTRY_HOST: central     # "central" esta en el SAN del certificado
+      REGISTRY_PORT: 8443
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+      # AUTO_ALTA_REGISTRY: "1"
+    volumes:
+      - ws1_monitor_state:/state
     depends_on:
       - central
 
@@ -74,6 +89,7 @@ services:
     command: ["broker:29092", "1", "servicios1.json"]
     environment:
       PAIS: ES
+      HOST_IP: ${HOST_IP:-}
     ports:
       - 8081:8081
     volumes:
@@ -81,6 +97,38 @@ services:
     depends_on:
       - central
 
+  wm-w:
+    build:
+      context: .
+      dockerfile: WM_W/Dockerfile.w
+    image: wm-w
+    container_name: wm-w
+    command: ["http://central:8080"]
+    stdin_open: true
+    tty: true
+    environment:
+      OPENWEATHER_API_KEY: ${OPENWEATHER_API_KEY:?define OPENWEATHER_API_KEY en .env}
+      API_KEY: ${API_KEY:-clave-local}
+    volumes:
+      - ./WM_W/ciudades.json:/app/WM_W/ciudades.json
+    depends_on:
+      - central
+
+  front:
+    build:
+      context: .
+      dockerfile: WM_Front/Dockerfile.front
+    image: wm-front
+    container_name: wm-front
+    environment:
+      PORT: 3000
+      API_CENTRAL_URL: http://central:8080
+    ports:
+      - 3000:3000
+    depends_on:
+      - central
+
 volumes:
   central_data:
   ws1_state:
+  ws1_monitor_state:

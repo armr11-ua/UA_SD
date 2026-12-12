@@ -1,15 +1,18 @@
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1
 # Hora de España (CET/CEST, cambio de hora incluido). Sin esto el contenedor va en UTC (1 h menos).
-# Se escribe la regla completa para no depender del paquete tzdata, que la imagen slim puede no traer.
 ENV TZ=CET-1CEST,M3.5.0,M10.5.0/3
 WORKDIR /app
 RUN pip install --no-cache-dir confluent-kafka cryptography && mkdir -p /data
-# Central usa sockets (protocolos.py) y Kafka (topics.py)
-COPY protocol.py topics.py ./
+COPY protocol.py topics.py cifrado.py auditoria.py start_core.sh ./
 COPY BD/ ./BD/
 COPY WM_Central/ ./WM_Central/
+COPY WM_Registry/ ./WM_Registry/
+# Solo el certificado PUBLICO. La clave privada llega en REGISTRY_KEY_PEM o montada (REGISTRY_KEY_FILE)
+COPY certs/registry.crt certs/ca.crt ./certs/
 ENV CENTRAL_PORT=9098 \
-    DB_PATH=/data/Base_Datos.sqlite
-EXPOSE 9098
-CMD python WM_Central/WM_Central.py ${CENTRAL_PORT} ${KAFKA_BROKER:?define la variable KAFKA_BROKER} ${DB_PATH}
+    REGISTRY_PORT=8443 \
+    DB_PATH=/data/Base_Datos.sqlite \
+    AUDIT_PATH=/data/auditoria.log
+EXPOSE 9098 8443
+CMD ["sh", "start_core.sh"]

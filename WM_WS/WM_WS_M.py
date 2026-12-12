@@ -4,7 +4,7 @@ Uso: python WM_WS_M.py <puerto_engine> <central_ip> <central_port> <ws_id> [ubic
      (el pais de la WS se indica con la variable de entorno PAIS; por defecto el primero de topics.PAISES)
 
 - Habla SOLO por sockets (protocolos.py); no usa Kafka, como marca la especificacion.
-- Se autentica/registra en WM_Central por sockets (enviando su ID, ubicacion y pais).
+- Se autentica/registra en WM_Central por sockets (se autentica con AUTH#id#pais#prueba (credencial de WM_Registry)).
 - Ofrece un servidor de sockets al Engine (WM_WS_E) y le pregunta cada segundo por su salud.
   En esa misma pregunta le indica si WM_Central esta alcanzable (HEALTH#CENTRAL_OK/KO).
 - Si el Engine no esta conectado, no responde o responde KO, avisa a CENTRAL (LEAK).
@@ -25,6 +25,7 @@ from protocol import (
 )
 import json
 from cifrado import clave_desde_credencial, crear_prueba, descifrar_texto
+import cliente_registry
 from topics import PAIS_POR_DEFECTO, PAISES, es_pais_valido    # solo la lista de paises: el Monitor no usa Kafka
 
 # ------------------------- Tiempos (segundos) -------------------------
@@ -68,6 +69,70 @@ class Monitor:
 
     def escribir_log(self, texto):
         print(f"[WS_M {self.ws_id}] {texto}", flush=True)
+
+    # ------------------ Credencial (Release 2) ------------------
+    def ruta_credencial(self):
+        return os.path.join(self.directorio_estado, f"ws_{self.ws_id}_credencial.json")
+
+    def cargar_credencial(self):
+        try:
+            with open(self.ruta_credencial(), encoding="utf-8") as fichero:
+                return json.load(fichero).get("credencial")
+        except (OSError, ValueError):
+            return None
+
+    def guardar_credencial(self, credencial):
+        os.makedirs(self.directorio_estado, exist_ok=True)
+        with open(self.ruta_credencial(), "w", encoding="utf-8") as fichero:
+            json.dump({"idWS": self.ws_id, "credencial": credencial}, fichero)
+        self.credencial = credencial
+
+    def alta_en_registry(self):
+        try:
+            codigo, datos = cliente_registry.dar_de_alta(self.ws_id, self.ubicacion, self.pais)
+        except OSError as error:            # ssl.SSLError (certificado no valido) tambien es OSError
+            return self.escribir_log(f"Imposible conectar con WM_Registry ({error})")
+        if codigo == 201:
+            self.guardar_credencial(datos["credencial"])
+            self.escribir_log("Alta en WM_Registry correcta. Credencial guardada (no se muestra)")
+        else:
+            self.escribir_log(f"Alta rechazada por WM_Registry: {codigo} {datos}")
+
+    def baja_en_registry(self):
+        if not self.credencial:
+            return self.escribir_log("No hay credencial: la WS no esta dada de alta")
+        try:
+            codigo, datos = cliente_registry.dar_de_baja(self.ws_id, self.credencial)
+        except OSError as error:
+            return self.escribir_log(f"Imposible conectar con WM_Registry ({error})")
+        if codigo == 200:
+            try:
+                os.remove(self.ruta_credencial())
+            except OSError:
+                pass
+            self.credencial = None
+            self.escribir_log("Baja en WM_Registry correcta")
+        else:
+            self.escribir_log(f"Baja rechazada: {codigo} {datos}")
+
+    def reautenticar(self):
+        self.escribir_log("Re-autenticando en CENTRAL para obtener claves nuevas...")
+        self.permiso_para_autenticar.set()
+
+    def menu(self):
+        acciones = {"1": self.alta_en_registry, "2": self.baja_en_registry, "3": self.reautenticar}
+        print("\n1) Alta en Registry   2) Baja en Registry   3) Re-autenticar en CENTRAL", flush=True)
+        while True:
+            try:
+                opcion = input().strip()
+            except EOFError:                       # docker sin tty
+                if os.environ.get("AUTO_ALTA_REGISTRY") == "1" and not self.credencial:
+                    self.alta_en_registry()
+                threading.Event().wait()           # sigue como servicio
+            accion = acciones.get(opcion)
+            if accion:
+                accion()
+
 
     # ------------------ Conexion con CENTRAL ------------------
     def mantener_conexion_con_central(self):
@@ -145,7 +210,15 @@ class Monitor:
                 texto = self.mensajes_para_central.get(timeout=PERIODO_LATIDO_S)
             except queue.Empty:
                 texto = mensaje(HB, self.ws_id)
-            request(sock, texto)
+            respuesta = request(sock, texto)
+            if respuesta in (mensaje(KO, CLAVE_REVOCADA), mensaje(KO, BAJA)):
+                self.clave = None
+                self.central_alcanzable.clear()
+                self.permiso_para_autenticar.clear()
+                self.escribir_log(f"CENTRAL responde {respuesta}: WS FUERA DE SERVICIO. "
+                                  f"Usa la opcion 3 para re-autenticar")
+                return
+
 
     # ------------------ Salud del Engine ------------------
     def cambiar_averia(self, hay_averia, motivo):
@@ -177,11 +250,19 @@ class Monitor:
         try:
             conexion.settimeout(TIMEOUT_HANDSHAKE_ENGINE_S)
             accept_handshake(conexion)
-            send_message(conexion, mensaje(ID, self.ws_id, self.pais))
+            send_message(conexion, mensaje(ID, self.ws_id, self.pais, self.clave))
             self.escribir_log("Engine conectado")
+
+            version_enviada = self.version_clave
 
             while True:
                 try:
+                    if self.clave and version_enviada != self.version_clave:
+                        conexion.settimeout(TIMEOUT_RESPUESTA_ENGINE_S)
+                        send_message(conexion, mensaje(CLAVE, self.clave))
+                        receive_message(conexion)                  # el Engine contesta OK
+                        version_enviada = self.version_clave
+                        self.escribir_log("Clave nueva enviada al Engine")
                     respuesta = self.preguntar_salud_al_engine(conexion)
                 except OSError:
                     self.cambiar_averia(True, "ENGINE no responde")
@@ -220,8 +301,10 @@ class Monitor:
             self.escribir_log(f"No se pudo abrir el puerto {self.puerto_engine} para el Engine: {error}")
             sys.exit(1)
         threading.Thread(target=self.mantener_conexion_con_central, daemon=True).start()
+        threading.Thread(target=self.menu, daemon=True).start()   # alta/baja/re-autenticar
 
         self.registrado_en_central.wait()       # no se acepta al Engine hasta estar autenticados
+
         self.escribir_log(f"Esperando al Engine en el puerto {self.puerto_engine}...")
         while True:
             try:
@@ -246,61 +329,7 @@ def leer_puerto(texto, nombre):
         sys.exit(1)
     return puerto
 
-#----------------------------- Credencial -------------------------
-def ruta_credencial(self):
-    return os.path.join(self.directorio_estado, f"ws_{self.ws_id}_credencial.json")
 
-def cargar_credencial(self):
-    try:
-        with open(self.ruta_credencial(), encoding="utf-8") as fichero:
-            return json.load(fichero).get("credencial")
-    except (OSError, ValueError):
-        return None
-
-def alta_en_registry(self):
-    try:
-        codigo, datos = cliente_registry.dar_de_alta(self.ws_id, self.ubicacion, self.pais)
-    except OSError as error:
-        return self.escribir_log(f"Imposible conectar con WM_Registry ({error})")
-    if codigo == 201:
-        self.guardar_credencial(datos["credencial"])
-        self.escribir_log("Alta en WM_Registry correcta. Credencial guardada (no se muestra)")
-
-
-def baja_en_registry(self):
-    if not self.credencial:
-        return self.escribir_log("No hay credencial: la WS no está dada de alta")
-    try:
-        codigo, datos = cliente_registry.dar_de_bajo(self.ws_id, self.credencial)
-    except OSError as error:
-        return self.escribir_log(f"Imposible conectar con WM_Registry ({error})")
-    if codigo == 200:
-        try:
-            os.remove(self.ruta_credencial())
-        except OSError:
-            pass
-        self.credencial = None
-        self.escribir_log("Baja en WM_Registry correcta")
-    else:
-        self.escribir_log(f"Baja rechazada: {codigo} {datos}")
-    
-def reautenticar(self):
-    self.escribir_log("Re-autenticando en CENTRAL para obtener claves nuevas...")
-    self.permiso_para_autenticar.set()
-
-def menu(self):
-    acciones = {"1": self.alta_en_registry, "2": self.baja_en_registry, "3": self.reautenticar}
-    print("\n1) Alta en Registry    2) Baja en Registry    3) Re-autenticar en CENTRAL", flush=True)
-    while True:
-        try:
-            opcion = input().strip()
-        except EOFError: #docker sin tty
-            if os.environ.get("AUTO_ALTA_REGISTRY") == "1" and not self.credencial:
-                self.alta_en_registry()
-            threading.Event().wait() #sigue como servicio
-        accion = acciones.get(opcion)
-        if accion:
-            accion() 
 
 def main():
     if len(sys.argv) < 5:

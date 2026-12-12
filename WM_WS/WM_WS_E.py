@@ -23,9 +23,11 @@ from confluent_kafka import KafkaError, KafkaException
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from protocol import (
-    CENTRAL_OK, HEALTH, ID, KO, OK, SEP,
+    CENTRAL_OK, CLAVE, HEALTH, ID, KO, OK, SEP,
     handshake, receive_message, send_message,
 )
+from cifrado import ProductorCifrado, desenvolver
+
 from topics import (
     AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START, CMD_STOP,
     DISPONIBLE, FUERA_DE_SERVICIO, REGANDO, RIEGO_COMPLETADO, RIEGO_INTERRUMPIDO,
@@ -105,6 +107,7 @@ class Motor:
         self.sesion = None                        # SesionRiego en curso (o None)
 
         self.productor = None
+        self.clave = None  
         self.consumidor = None
         self.particiones_asignadas = None
         self.directorio_estado = os.environ.get("WS_STATE_DIR", ".")
@@ -182,23 +185,35 @@ class Motor:
                               "y no se admitiran nuevos hasta que vuelva")
 
     def recibir_id_del_monitor(self, sock):
+        """ID#idWS#pais#clave (R2: la clave de sesion viaja por el socket local Monitor<->Engine)."""
         mensaje_id = receive_message(sock)
         campos = mensaje_id.split(SEP)
         if len(campos) < 3 or campos[0] != ID or not es_pais_valido(campos[2]):
             raise ConnectionError(f"el Monitor no envio un ID y pais validos (paises: {', '.join(PAISES)})")
         self.ws_id = campos[1]
         self.pais = campos[2]
+        # mensaje() convierte None en el texto "None": si el Monitor aun no tiene clave, la tratamos como None
+        if len(campos) > 3 and campos[3] not in ("", "None"):
+            self.clave = campos[3]
         self.id_asignado.set()
         self.conectado_al_monitor = True
-        self.escribir_log(f"Conectado al Monitor, ID asignado (pais {self.pais})")
+        self.escribir_log(f"Conectado al Monitor, ID asignado (pais {self.pais}, "
+                          f"clave {'recibida' if self.clave else 'pendiente'})")
+
 
     def responder_a_consultas_de_salud(self, sock):
-        """Contesta a cada HEALTH del Monitor hasta que se pierda la conexion."""
+        """Contesta a cada HEALTH del Monitor hasta que se pierda la conexion.
+        El Monitor tambien puede mandar CLAVE#nueva tras re-autenticarse."""
         while True:
             consulta = receive_message(sock)
             if consulta.startswith(HEALTH):
                 self.actualizar_estado_de_central(consulta.endswith(CENTRAL_OK))
                 send_message(sock, self.respuesta_de_salud())
+            elif consulta.startswith(CLAVE + SEP):
+                self.clave = consulta.split(SEP, 1)[1]
+                self.escribir_log("Nueva clave de cifrado recibida del Monitor")
+                send_message(sock, OK)
+
 
     def tratar_perdida_del_monitor(self, error):
         if not self.conectado_al_monitor:
@@ -241,7 +256,7 @@ class Motor:
         while True:
             try:
                 ensure_topics(self.broker)
-                self.productor = JsonProducer(self.broker)
+                self.productor = ProductorCifrado(JsonProducer(self.broker), lambda: self.clave)
                 # station-command: ordenes de CENTRAL. progress-of-irrigation-request y
                 # reply-to-irrigation-request: solo para mostrar la respuesta a los riegos
                 # manuales de esta WS (operario LOCAL). Solo se procesan los mensajes de nuestro pais.
@@ -304,10 +319,20 @@ class Motor:
         if str(datos.get("idWS")) != str(self.ws_id):
             return      # mensaje de otra WS
 
+        #Todo lo que llega a la WS debe venir cifrado con SU clave
+        if "cifrado" not in datos:
+            return
+        try:
+            datos = desenvolver(self.clave, datos)
+        except Exception:
+            self.escribir_log("Mensaje que no se puede descifrar (clave revocada o alterado): descartado")
+            return
+
         if mensaje_kafka.topic() == TOPIC_STATION_COMMAND:
             self.ejecutar_orden_de_central(datos)
         else:
             self.mostrar_respuesta_al_riego_manual(mensaje_kafka.topic(), datos)
+
 
     def ejecutar_orden_de_central(self, orden):
         comando = orden.get("cmd")

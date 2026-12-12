@@ -1,0 +1,6 @@
+FROM node:20-slim
+WORKDIR /app
+COPY WM_Front/package.json ./
+RUN npm install --omit=dev
+COPY WM_Front/ ./
+CMD ["node", "server.js"]

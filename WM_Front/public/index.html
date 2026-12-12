@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WaterManagement - Front</title>
+  <style>
+    body { font-family: system-ui, Segoe UI, sans-serif; margin: 20px; background: #f4f6f8; color: #222; }
+    h1 { margin: 0 0 4px; }
+    h2 { margin-top: 28px; font-size: 1.1em; }
+    #aviso { color: #b00020; font-weight: bold; min-height: 1.2em; }
+    table { border-collapse: collapse; width: 100%; background: #fff; }
+    th, td { border: 1px solid #ccc; padding: 5px 8px; text-align: left; font-size: .92em; }
+    th { background: #e3e7eb; }
+    .DISPONIBLE { background: #c8f7c5; }
+    .REGANDO { background: #c8f7c5; animation: parpadeo 1s infinite; }
+    .FUGA { background: #ff9e9e; }
+    .FUERA_DE_SERVICIO { background: #ffd27f; }
+    .DESCONECTADA { background: #d6d6d6; color: #555; }
+    @keyframes parpadeo { 50% { background: #7be07b; } }
+    .columnas { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    #logs { background: #111; color: #ddd; font-family: Consolas, monospace; font-size: .85em;
+            list-style: none; padding: 10px; max-height: 260px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <h1>WaterManagement</h1>
+  <div>Vista pública de solo lectura (datos de API_Central, se refresca cada 2 s)</div>
+  <div id="aviso"></div>
+
+  <h2>Watering Stations</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Ubicación</th><th>País</th><th>Estado</th><th>Registro</th><th>Token</th>
+               <th>IP</th><th>Caudal (L/min)</th><th>Volumen (L)</th><th>Operario</th><th>Clima</th></tr></thead>
+    <tbody id="tabla-ws"></tbody>
+  </table>
+
+  <div class="columnas">
+    <div>
+      <h2>Operarios</h2>
+      <table><thead><tr><th>Operario</th><th>Situación</th></tr></thead><tbody id="operarios"></tbody></table>
+    </div>
+    <div>
+      <h2>Alertas climáticas</h2>
+      <table><thead><tr><th>WS</th><th>Ciudad</th><th>Temp.</th><th>Motivo</th></tr></thead><tbody id="alertas"></tbody></table>
+    </div>
+  </div>
+
+  <h2>Auditoría (últimos eventos)</h2>
+  <table>
+    <thead><tr><th>Fecha</th><th>Módulo</th><th>Acción</th><th>Quién</th><th>IP</th><th>Descripción</th></tr></thead>
+    <tbody id="auditoria"></tbody>
+  </table>
+
+  <h2>Logs de Central</h2>
+  <ul id="logs"></ul>
+
+  <script src="app.js"></script>
+</body>
+</html>

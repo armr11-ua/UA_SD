@@ -26,7 +26,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from topics import (
     AUTORIZADO, REGANDO,
     GROUP_OPERATOR_EVENTS, GROUP_OPERATOR_SUMMARIES,
-    TOPIC_AVAILABLE_STATIONS, TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_REQUEST,
+    TOPIC_AVAILABLE_STATIONS, TOPIC_FLOW_FOR_OPERATORS, TOPIC_IRRIGATION_REQUEST,
     TOPIC_IRRIGATION_SUMMARY, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
     TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_STOP_IRRIGATION_REQUEST,
     PAIS_POR_DEFECTO, PAISES, es_pais_valido, mensaje_es_del_pais,
@@ -111,6 +111,7 @@ class FieldOperator:
         self.broker = broker
         self.operario = str(operario)
         self.pais = pais                         # el FO solo procesa los mensajes de su pais
+        self.ip = os.environ.get("HOST_IP", "")      #para la auditoria de Central
         self.puerto_web = puerto_web
 
         self.lock = threading.RLock()
@@ -147,7 +148,7 @@ class FieldOperator:
         self.manejadores_kafka = {
             TOPIC_PROGRESS_OF_IRRIGATION_REQUEST: self.recibir_aviso,
             TOPIC_REPLY_TO_IRRIGATION_REQUEST: self.recibir_autorizacion,
-            TOPIC_IRRIGATION_FLOW_READING: self.recibir_consumo,
+            TOPIC_FLOW_FOR_OPERATORS: self.recibir_consumo,
             TOPIC_IRRIGATION_SUMMARY: self.recibir_ticket,
         }
 
@@ -169,7 +170,7 @@ class FieldOperator:
                 self.consumidor_general = make_consumer(
                     self.broker,
                     [TOPIC_PROGRESS_OF_IRRIGATION_REQUEST, TOPIC_REPLY_TO_IRRIGATION_REQUEST,
-                     TOPIC_IRRIGATION_FLOW_READING, TOPIC_AVAILABLE_STATIONS],
+                     TOPIC_FLOW_FOR_OPERATORS, TOPIC_AVAILABLE_STATIONS],
                     f"{GROUP_OPERATOR_EVENTS}-{self.operario}", self.particiones_general_asignadas)
 
                 # Tickets: grupo FIJO por operario y offsets confirmados => si el FO se cierra
@@ -416,7 +417,7 @@ class FieldOperator:
                 return False, f"Ya tienes un riego solicitado o en curso en la WS {ws_id}"
             self.riegos[ws_id] = RiegoEnCurso(RIEGO_SOLICITADO)
 
-        peticion = {"idOperator": self.operario, "idWS": ws_id}
+        peticion = {"idOperator": self.operario, "idWS": ws_id, "ip": self.ip}
         if limite_s:
             peticion["limite"] = limite_s
         if not self.productor.send(TOPIC_IRRIGATION_REQUEST, peticion, self.pais):

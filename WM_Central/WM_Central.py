@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
 
@@ -26,9 +26,10 @@ from confluent_kafka import KafkaError, KafkaException
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 from BD.WM_BD import BaseDatos
+import API_Central
 from protocol import (
     HB, KO, LEAK, OK, RECOVERED, REGISTER, REGISTER_KO, REGISTER_OK, SEP,
-    mensaje, receive_message, send_message,
+    mensaje, receive_message, send_message, AUTH, AUTH_KO, AUTH_OK, BAJA, CLAVE_REVOCADA
 )
 from topics import (
     AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START, CMD_STOP, DENEGADO,
@@ -39,8 +40,12 @@ from topics import (
     TOPIC_REPLY_TO_IRRIGATION_REQUEST, TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_COMMAND,
     TOPIC_STATION_STATUS, TOPIC_STOP_IRRIGATION_REQUEST,
     PAISES, es_pais_valido, pais_del_mensaje,
-    JsonProducer, SinKafka, confirmar, ensure_topics, kafka_loads, make_consumer,
+    JsonProducer, SinKafka, confirmar, ensure_topics, kafka_loads, make_consumer, TOPIC_FLOW_FOR_OPERATORS
 )
+
+from auditoria import Auditoria
+from cifrado import (InvalidToken, cifrar_texto, clave_desde_credencial, desenvolver, envolver,
+                     generar_clave, verificar_prueba)
 
 # ------------------------- Parametros -------------------------
 LIMITE_RIEGO_POR_DEFECTO_S = 20     # limite de tiempo de un riego si la peticion no trae uno
@@ -63,6 +68,8 @@ PATRON_ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,10}$")
 ALTA_AUTOMATICA = os.environ.get("AUTO_ALTA", "1") != "0"
 
 OPERARIO_CENTRAL = "CENTRAL"        # operario que representa a las ordenes manuales del panel
+OPERARIO_LOCAL = "LOCAL"            # riego manual pedido desde la propia WS (lo lee el ENGINE -> cifrado)
+
 
 # Ordenes del panel que se envian tal cual a la WS: orden -> (comando Kafka, texto del log)
 ORDENES_A_LA_WS = {
@@ -71,6 +78,9 @@ ORDENES_A_LA_WS = {
     "activate": (CMD_ACTIVATE, "ACTIVAR"),
 }
 
+#topics que SOLO produce el Engine -> si llegan sin cifrar se rechazan
+TOPICS_SOLO_DE_WS = {TOPIC_STATION_STATUS, TOPIC_IRRIGATION_FLOW_READING,
+                     TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_IRRIGATION_FINISHED}
 
 # =====================================================================
 # Estacion de riego (lo que CENTRAL sabe de cada WS)
@@ -95,10 +105,21 @@ class EstacionRiego:
     ultimo_estado_guardado_en_bd: str = DESCONECTADA
     ultima_sesion_cerrada: Optional[str] = None       # id de la ultima sesion de riego con ticket recibido
 
+    # --------
+    ip: str = ""
+    clave: Optional[str] = None             # clave de sesion Fernet (None = sin autenticar / revocada)
+    clave_anterior: Optional[str] = None    # solo para descifrar tickets que llegan tras una revocacion
+    clave_revocada: bool = False
+    alerta_clima: bool = False
+    bloqueada_por_clima: bool = False
+    clima: dict = field(default_factory=dict)
+
     def estado_real(self):
         """Estado que se muestra, combinando lo que dicen el Monitor y el Engine."""
         if not self.conectada:
             return DESCONECTADA
+        if self.clave_revocada:
+            return FUERA_DE_SERVICIO        #sin claves no puede operar
         if self.monitor_reporta_averia or self.engine_reporta_averia:
             return FUGA
         return self.estado_engine
@@ -157,8 +178,16 @@ class Central:
         }
 
         self.base_datos = BaseDatos(ruta_bd, self.escribir_log)    # lanza sqlite3.Error si falla
+        ruta_auditoria = os.environ.get("AUDIT_PATH", os.path.join(
+            os.path.dirname(os.path.abspath(ruta_bd)), "auditoria.log"))
+        self.auditoria = Auditoria(ruta_auditoria, "WM_Central", self.base_datos)
         self.cargar_estaciones_de_la_bd()
 
+
+    def auditar(self, accion, quien, ip="", descripcion="", **parametros):
+        self.auditoria.registrar(accion, quien, ip, descripcion, **parametros)
+
+        
     def escribir_log(self, texto):
         linea = f"[{time.strftime('%H:%M:%S')}] {texto}"
         with self.lock:
@@ -226,7 +255,7 @@ class Central:
             conexion.settimeout(TIMEOUT_LATIDO_S)
             while True:
                 peticion = receive_message(conexion).split(SEP)
-                respuesta, ws_id = self.responder_a_monitor(peticion, conexion, ws_id)
+                respuesta, ws_id = self.responder_a_monitor(peticion, conexion, ws_id, direccion[0])
                 send_message(conexion, respuesta)
         except OSError:
             pass        # el Monitor se cerro o dejo de enviar latidos
@@ -240,22 +269,33 @@ class Central:
             if ws_id:
                 self.marcar_desconectada(ws_id, conexion)
 
-    def responder_a_monitor(self, peticion, conexion, ws_id):
+    def responder_a_monitor(self, peticion, conexion, ws_id, ip=""):
         """Devuelve (respuesta, ws_id): ws_id es la WS autenticada en esta conexion."""
         comando = peticion[0]
 
-        if comando == REGISTER and len(peticion) >= 4:
-            ws_id_solicitado, ubicacion, pais = peticion[1], peticion[2], peticion[3]
-            aceptada, motivo_rechazo = self.registrar_ws(ws_id_solicitado, ubicacion, pais, conexion)
-            if aceptada:
-                return REGISTER_OK, ws_id_solicitado
-            return mensaje(REGISTER_KO, motivo_rechazo), ws_id
+        #if comando == REGISTER and len(peticion) >= 4:
+         #   ws_id_solicitado, ubicacion, pais = peticion[1], peticion[2], peticion[3]
+          #  aceptada, motivo_rechazo = self.registrar_ws(ws_id_solicitado, ubicacion, pais, conexion)
+           # if aceptada:
+            #    return REGISTER_OK, ws_id_solicitado
+            #return mensaje(REGISTER_KO, motivo_rechazo), ws_id
+        if comando == AUTH and len(peticion) >= 4:
+            ip_declarada = peticion[4] if len(peticion) > 4 else ""
+            respuesta = self.autenticar_ws(peticion[1], peticion[2], peticion[3], conexion, ip, ip_declarada)
+            if respuesta.startswith(AUTH_OK + SEP):
+                return respuesta, peticion[1]
+            return respuesta, ws_id
+
+        if comando == REGISTER:
+            #el alta ya NO se hace aqui (seria saltarse el Registry): se rechaza siempre
+            self.auditar("AUTH_FALLIDA", peticion[1] if len(peticion) > 1 else "?", ip, "REGISTER sin credenciales")
+            return mensaje(REGISTER_KO, "USA_WM_REGISTRY"), ws_id
 
         if ws_id is None:
             return mensaje(KO, "NO_AUTENTICADO"), ws_id
 
         if comando == HB:
-            return OK, ws_id
+            return self.responder_latido(ws_id), ws_id
         if comando == LEAK:
             self.cambiar_averia_monitor(ws_id, True)
             return OK, ws_id
@@ -300,6 +340,120 @@ class Central:
         self.escribir_log(f"WS {ws_id} autenticada y conectada ({estacion.ubicacion}, {estacion.pais})")
         return True, ""
 
+        # ------------------ autenticacion y claves ------------------
+    def autenticar_ws(self, ws_id, pais, prueba, conexion, ip, ip_declarada=""):
+        """AUTH#id#pais#prueba. Devuelve la respuesta para el Monitor."""
+        registro = self.base_datos.obtener_registro(ws_id)
+        if registro is None:
+            self.auditar("AUTH_FALLIDA", ws_id, ip, "WS no dada de alta en WM_Registry", ip_declarada=ip_declarada)
+            return mensaje(AUTH_KO, "NO_REGISTRADA")
+
+        ubicacion, pais_registrado, credencial = registro
+        if pais != pais_registrado or not verificar_prueba(credencial, ws_id, prueba):
+            self.auditar("AUTH_FALLIDA", ws_id, ip, "Credenciales incorrectas", ip_declarada=ip_declarada)
+            return mensaje(AUTH_KO, "CREDENCIALES")
+
+        aceptada, motivo = self.registrar_ws(ws_id, ubicacion, pais, conexion)   # reutiliza las comprobaciones de R1
+        if not aceptada:
+            self.auditar("AUTH_FALLIDA", ws_id, ip, motivo, ip_declarada=ip_declarada)
+            return mensaje(AUTH_KO, motivo)
+
+        clave = self.obtener_o_crear_clave(ws_id)
+        with self.lock:
+            estacion = self.estaciones[ws_id]
+            estacion.ip = ip_declarada or ip
+            estacion.clave_revocada = False
+        self.auditar("AUTH_OK", ws_id, ip, "WS autenticada, clave de sesion entregada", ip_declarada=ip_declarada)
+        # La clave viaja cifrada con la credencial: solo esa WS puede leerla
+        return mensaje(AUTH_OK, cifrar_texto(clave_desde_credencial(credencial), clave))
+
+    def obtener_o_crear_clave(self, ws_id):
+        """Reutiliza la clave guardada (asi los tickets cifrados antes de una caida de Central se
+        pueden descifrar). Solo genera una nueva la primera vez o tras una revocacion."""
+        with self.lock:
+            estacion = self.estaciones[ws_id]
+            if estacion.clave is None:
+                estacion.clave = self.base_datos.obtener_clave(ws_id) or generar_clave()
+                self.base_datos.guardar_clave(ws_id, estacion.clave)
+            return estacion.clave
+
+    def responder_latido(self, ws_id):
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            revocada = estacion is not None and estacion.clave_revocada
+        if revocada:
+            return mensaje(KO, CLAVE_REVOCADA)
+        if self.base_datos.obtener_registro(ws_id) is None:
+            return mensaje(KO, BAJA)          # se dio de baja en el Registry mientras estaba conectada
+        return OK
+
+    def revocar_clave(self, ws_id, quien="PANEL", ip=""):
+        """'Restaurar claves': borra la clave de la WS -> queda FUERA DE SERVICIO hasta re-autenticar."""
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            if not estacion or estacion.clave is None:
+                return False
+            pais = estacion.pais
+        if pais:
+            # Ultima orden con la clave vieja: que corte el riego y se ponga fuera de servicio
+            self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id, {"cmd": CMD_BLOCK, "idWS": ws_id}, pais)
+            self.productor.flush()
+        with self.lock:
+            estacion.clave_anterior = estacion.clave
+            estacion.clave = None
+            estacion.clave_revocada = True
+            self.guardar_estado_en_bd_si_cambio(estacion)
+        self.base_datos.borrar_clave(ws_id)
+        self.auditar("CLAVE_REVOCADA", quien, ip, f"Claves de la WS {ws_id} borradas: fuera de servicio", ws=ws_id)
+        return True
+    
+        # ------------------ clima (WM_W) ------------------
+    def actualizar_clima(self, ws_id, alerta, datos_clima, ip):
+        """PUT /api/clima/<id>. WM_W lo envia cada 4 s (PUT idempotente). False si la WS no existe."""
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            if not estacion:
+                return False
+            cambio = estacion.alerta_clima != alerta
+            estacion.alerta_clima = alerta
+            estacion.clima = {**datos_clima, "hora": time.strftime("%H:%M:%S")}
+        if cambio:
+            accion = "ALERTA_CLIMA" if alerta else "ALERTA_CLIMA_CANCELADA"
+            self.auditar(accion, "WM_W", ip,
+                         f"WS {ws_id}: {datos_clima.get('motivo') or datos_clima.get('descripcion')}",
+                         **datos_clima)
+            self.escribir_log(f"WM_W: {accion} en WS {ws_id} ({datos_clima.get('ciudad')}, "
+                              f"{datos_clima.get('temperatura')} C)")
+        self.aplicar_clima(ws_id)
+        return True
+
+    def aplicar_clima(self, ws_id):
+        """Compara lo que DEBERIA pasar segun el clima con el estado real y envia la orden que falte.
+        Se llama en cada PUT (cada 4 s): si una orden se pierde, se corrige sola."""
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            if not estacion or not estacion.conectada or not estacion.pais:
+                return
+            estado = estacion.estado_real()
+            alerta = estacion.alerta_clima
+            bloqueada = estacion.bloqueada_por_clima
+            pais = estacion.pais
+        if alerta and estado == DISPONIBLE:
+            # Clima adverso y la WS libre -> se bloquea (FUERA DE SERVICIO)
+            if self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id, {"cmd": CMD_BLOCK, "idWS": ws_id}, pais):
+                self.productor.flush()
+                with self.lock:
+                    estacion.bloqueada_por_clima = True
+        elif not alerta and bloqueada:
+            # Paso la alerta y la bloqueo el CLIMA (no el operador de Central) -> se reactiva
+            if self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id, {"cmd": CMD_ACTIVATE, "idWS": ws_id}, pais):
+                self.productor.flush()
+                with self.lock:
+                    estacion.bloqueada_por_clima = False
+        # alerta y REGANDO -> no se hace nada: el riego termina normal, pasa a DISPONIBLE
+        # y el siguiente PUT (4 s despues) entra en el primer caso.
+
+
     def dar_de_alta_estacion(self, ws_id, ubicacion, pais):
         if not ubicacion:
             ubicacion = f"Zona-{ws_id}"
@@ -321,6 +475,8 @@ class Central:
             self.guardar_estado_en_bd_si_cambio(estacion)
 
         self.escribir_log(f"WS {ws_id} DESCONECTADA (monitor sin conexion)")
+        self.auditar("WS_DESCONECTADA", ws_id, estacion.ip, "Monitor sin conexion")
+
         if operario_afectado:
             self.avisar_operario(operario_afectado, ws_id, pais,
                                  "La WS ha quedado DESCONECTADA: riego interrumpido. "
@@ -336,6 +492,8 @@ class Central:
             if hay_averia:
                 operario_afectado = estacion.operario_si_esta_regando()
             pais = estacion.pais
+            ip = estacion.ip
+
             estacion.monitor_reporta_averia = hay_averia
             self.guardar_estado_en_bd_si_cambio(estacion)
 
@@ -348,6 +506,10 @@ class Central:
             self.avisar_operario(operario_afectado, ws_id, pais,
                                  "AVERIA en la WS: riego interrumpido. "
                                  "Recibiras el resumen cuando la estacion se recupere")
+
+        self.auditar("FUGA" if hay_averia else "FUGA_RESUELTA", ws_id, ip,
+                     "Averia reportada por el Monitor" if hay_averia else "Averia resuelta")
+
 
     # ------------------ Kafka ------------------
     def iniciar_kafka(self):
@@ -419,6 +581,10 @@ class Central:
         pais = pais_del_mensaje(mensaje_kafka, datos)    # el mensaje dice de que pais viene
         if pais is None or not isinstance(datos, dict):
             return
+        
+        datos = self.descifrar_si_hace_falta(topic, datos)
+        if datos is None:
+            return
 
         manejador = self.manejadores_kafka.get(topic)
         if manejador is None:
@@ -428,6 +594,7 @@ class Central:
             manejador(datos, pais)
         except Exception as error:
             self.escribir_log(f"Error procesando mensaje de {topic}: {error!r}")
+            self.auditar("ERROR", "CENTRAL", "", f"Error procesando mensaje de {topic}", error=repr(error))
 
     def publicar_lista_de_ws(self):
         """Hilo: publica periodicamente las WS disponibles de cada pais (los FO de ese pais las muestran)."""
@@ -446,6 +613,38 @@ class Central:
                 self.escribir_log(f"No se pudo publicar la lista de WS ({error!r})")
             time.sleep(PERIODO_LISTA_WS_S)
 
+    def enviar_cifrado(self, topic, ws_id, datos, pais):
+        """Publica un mensaje para la WS cifrado con SU clave."""
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            clave = estacion.clave if estacion else None
+        if clave is None:
+            self.escribir_log(f"WS {ws_id} sin clave de cifrado: mensaje a {topic} NO enviado")
+            return False
+        return self.productor.send(topic, envolver(clave, datos), pais)
+
+    def descifrar_si_hace_falta(self, topic, datos):
+        """Devuelve el mensaje en claro, o None si hay que descartarlo."""
+        if "cifrado" not in datos:
+            if topic in TOPICS_SOLO_DE_WS:
+                self.auditar("MENSAJE_RECHAZADO", datos.get("idWS", "?"), "", f"Mensaje SIN cifrar en {topic}")
+                return None
+            return datos                      # p. ej. peticion de un FO (no cifran)
+        ws_id = str(datos.get("idWS"))
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            claves = [estacion.clave, estacion.clave_anterior] if estacion else []
+        claves = [c for c in claves if c] or [self.base_datos.obtener_clave(ws_id)]
+        for clave in claves:
+            if not clave:
+                continue
+            try:
+                return desenvolver(clave, datos)
+            except (InvalidToken, ValueError, KeyError, TypeError):
+                continue
+        self.auditar("MENSAJE_RECHAZADO", ws_id, "", f"Mensaje de {topic} que no se puede descifrar")
+        return None
+
     # ------------------ Peticiones de riego ------------------
     @staticmethod
     def limite_valido(valor):
@@ -463,19 +662,31 @@ class Central:
         operario = str(datos.get("idOperator", "?"))
         ws_id = str(datos.get("idWS", ""))
         limite_s = self.limite_valido(datos.get("limite"))
+        self.auditar("RIEGO_SOLICITADO", operario, str(datos.get("ip", "")), f"WS {ws_id}",
+                     ws=ws_id, limite=limite_s, pais=pais)
         self.gestionar_peticion_riego(operario, ws_id, pais, limite_s)
 
+
+    def enviar_a_operario(self, topic, operario, ws_id, datos, pais):
+        """si el destinatario es el menu de la propia WS (LOCAL) lo lee el Engine -> cifrado.
+        Si es un FO -> en claro (los FO no tienen clave)."""
+        if operario == OPERARIO_LOCAL:
+            return self.enviar_cifrado(topic, ws_id, datos, pais)
+        return self.productor.send(topic, datos, pais)
+
     def avisar_operario(self, operario, ws_id, pais, texto):
-        self.productor.send(TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
-                            {"idOperator": operario, "idWS": ws_id, "msg": texto}, pais)
+        self.enviar_a_operario(TOPIC_PROGRESS_OF_IRRIGATION_REQUEST, operario, ws_id,
+                               {"idOperator": operario, "idWS": ws_id, "msg": texto}, pais)
         self.escribir_log(f"[-> operario {operario}] {texto}")
 
     def denegar_riego(self, operario, ws_id, pais, motivo):
-        self.productor.send(TOPIC_REPLY_TO_IRRIGATION_REQUEST,
-                            {"idOperator": operario, "idWS": ws_id,
-                             "authorize": DENEGADO, "motivo": motivo}, pais)
+        self.enviar_a_operario(TOPIC_REPLY_TO_IRRIGATION_REQUEST, operario, ws_id,
+                               {"idOperator": operario, "idWS": ws_id,
+                                "authorize": DENEGADO, "motivo": motivo}, pais)
         self.productor.flush()
         self.escribir_log(f"Riego DENEGADO a {operario} en WS {ws_id}: {motivo}")
+        self.auditar("RIEGO_DENEGADO", operario, "", f"WS {ws_id}: {motivo}", ws=ws_id)
+
 
     def motivo_para_denegar(self, estacion, pais):
         """Motivo por el que no se puede regar en esa estacion ('' si se puede)."""
@@ -485,9 +696,14 @@ class Central:
             return f"La WS pertenece a otro pais ({estacion.pais})"
         if estacion.autorizacion_pendiente:
             return "La WS tiene otra solicitud en curso"
+        if estacion.alerta_clima:
+            return "Alerta climatica en la zona (temperatura bajo cero)"     # R2
+        if estacion.clave is None:
+            return "La WS no tiene clave de cifrado"                        # R2
         if estacion.estado_real() != DISPONIBLE:
             return f"WS no disponible (estado: {estacion.estado_real()})"
         return ""
+
 
     def reservar_estacion_para_riego(self, estacion, operario):
         """Marca la WS como 'esperando respuesta' y arma un temporizador por si no contesta."""
@@ -519,9 +735,10 @@ class Central:
 
         self.avisar_operario(operario, ws_id, pais,
                              "WS disponible. Solicitando autorizacion a la estacion...")
-        self.productor.send(TOPIC_STATION_COMMAND,
+        self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id,
                             {"cmd": CMD_START, "idWS": ws_id,
                              "idOperator": operario, "limite": limite_s}, pais)
+
         self.productor.flush()
 
     def terminar_solicitud(self, ws_id, operario, pais):
@@ -549,7 +766,7 @@ class Central:
                                  "No se puede parar: no tienes un riego en curso en esa WS")
             return
 
-        self.productor.send(TOPIC_STATION_COMMAND, {"cmd": CMD_STOP, "idWS": ws_id}, pais)
+        self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id, {"cmd": CMD_STOP, "idWS": ws_id}, pais)
         self.productor.flush()
         self.avisar_operario(operario, ws_id, pais, "Orden de parada enviada a la estacion")
 
@@ -570,11 +787,13 @@ class Central:
                 estacion.operario = ""
 
         if aceptada:
-            self.productor.send(TOPIC_REPLY_TO_IRRIGATION_REQUEST,
-                                {"idOperator": operario, "idWS": ws_id,
-                                 "authorize": AUTORIZADO, "motivo": ""}, pais)
+            self.enviar_a_operario(TOPIC_REPLY_TO_IRRIGATION_REQUEST, operario, ws_id,
+                                   {"idOperator": operario, "idWS": ws_id,
+                                    "authorize": AUTORIZADO, "motivo": ""}, pais)
             self.productor.flush()
             self.avisar_operario(operario, ws_id, pais, "Riego AUTORIZADO. Abriendo electrovalvula")
+            self.auditar("RIEGO_AUTORIZADO", operario, "", f"WS {ws_id}", ws=ws_id)
+
         else:
             motivo = datos.get("motivo", "Denegado por la estacion")
             self.denegar_riego(operario, ws_id, pais, motivo)
@@ -606,6 +825,9 @@ class Central:
 
         if estado_nuevo != estado_anterior:
             self.escribir_log(f"WS {ws_id}: {estado_anterior} -> {estado_nuevo}")
+            self.auditar("CAMBIO_ESTADO", ws_id, "", f"{estado_anterior} -> {estado_nuevo}",
+                         anterior=estado_anterior, nuevo=estado_nuevo)
+
 
     def recibir_consumo(self, datos, pais):
         """irrigation-flow-reading: caudal y volumen acumulado (cada segundo mientras riega)."""
@@ -624,6 +846,8 @@ class Central:
             estacion.volumen = float(datos.get("volumen", 0))
             estacion.operario = str(datos.get("idOperator", ""))
             self.guardar_estado_en_bd_si_cambio(estacion)
+        # el Engine lo manda cifrado; los FO lo leen en claro de otro topic
+        self.productor.send(TOPIC_FLOW_FOR_OPERATORS, datos, pais)
 
     def recibir_ticket(self, datos, pais):
         self.guardar_ticket(datos.get("ticket", {}), pais)
@@ -654,9 +878,14 @@ class Central:
                           f"{ticket.get('volumen')} L, {ticket.get('duracion')} s, "
                           f"motivo {ticket.get('motivo')}")
 
+        self.auditar("RIEGO_FINALIZADO", operario, "", f"WS {ws_id}: {ticket.get('estado')}",
+                     ws=ws_id, volumen=ticket.get("volumen"), duracion=ticket.get("duracion"),
+                     motivo=ticket.get("motivo"))
+
+
     # ------------------ Ordenes manuales del panel ------------------
-    def ejecutar_orden(self, comando, objetivo):
-        """Orden del panel ('start' | 'block' | 'activate') para una WS o para todas ('ALL')."""
+    def ejecutar_orden(self, comando, objetivo, ip=""):
+        """Orden del panel ('start'|'stop'|'block'|'activate'|'revoke') para una WS o para todas ('ALL')."""
         with self.lock:
             if objetivo == "ALL":
                 candidatas = list(self.estaciones)
@@ -667,14 +896,18 @@ class Central:
                         if ws_id in self.estaciones and self.estaciones[ws_id].pais]
 
         for ws_id, pais in destinos:
+            self.auditar("ORDEN_PANEL", "PANEL", ip, f"{comando} -> {ws_id}", ws=ws_id, orden=comando)
             if comando == "start":
                 self.gestionar_peticion_riego(OPERARIO_CENTRAL, ws_id, pais)
+            elif comando == "revoke":
+                self.revocar_clave(ws_id, "PANEL", ip)
             elif comando in ORDENES_A_LA_WS:
                 comando_kafka, texto_log = ORDENES_A_LA_WS[comando]
-                self.productor.send(TOPIC_STATION_COMMAND,
+                self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id,
                                     {"cmd": comando_kafka, "idWS": ws_id}, pais)
                 self.escribir_log(f"Orden {texto_log} enviada a WS {ws_id} ({pais})")
         self.productor.flush()
+
 
     # ------------------ Panel web ------------------
     def obtener_estado(self):
@@ -849,6 +1082,7 @@ HTML = r"""<!doctype html>
     <button onclick="enviarOrden('stop', false)">Parar riego</button>
     <button onclick="enviarOrden('block', false)">Bloquear WS</button>
     <button onclick="enviarOrden('activate', false)">Activar WS</button>
+    <button onclick="enviarOrden('revoke', false)">Restaurar claves</button>
     <span style="width:12px"></span>
     <button onclick="enviarOrden('start', true)">Iniciar en todas</button>
     <button onclick="enviarOrden('block', true)">Bloquear todas</button>
@@ -1093,6 +1327,8 @@ def crear_manejador_http(central):
                 self.responder(200, cuerpo, "application/json")
             elif self.path in ("/", "/index.html"):
                 self.responder(200, pagina_html, "text/html; charset=utf-8")
+            elif (resultado := API_Central.atender_get(central, self.path.split("?")[0])) is not None:
+                self.responder_json(*resultado)
             else:
                 self.responder(404, b"not found", "text/plain")
 
@@ -1105,13 +1341,52 @@ def crear_manejador_http(central):
                 datos = json.loads(self.rfile.read(longitud))
                 comando = datos["cmd"]
                 objetivo = str(datos["target"])
-                if comando not in ("start", "stop", "block", "activate"):
+                if comando not in ("start", "stop", "block", "activate", "revoke"):
                     raise ValueError("comando desconocido")
             except Exception:
                 return self.responder(400, b"bad request", "text/plain")
 
-            central.ejecutar_orden(comando, objetivo)
+            central.ejecutar_orden(comando, objetivo, self.client_address[0])
             self.responder(200, b'{"ok":true}', "application/json")
+
+
+        def responder_json(self, codigo, datos):
+            self.responder(codigo, json.dumps(datos).encode(), "application/json")
+
+        def leer_json(self):
+            longitud = int(self.headers.get("Content-Length", 0))
+            return json.loads(self.rfile.read(longitud) or b"{}")
+
+        def tiene_api_key(self):
+            """PUT/DELETE de la API son publicos en Internet: se exige una clave compartida."""
+            esperada = os.environ.get("API_KEY", "")
+            if esperada and self.headers.get("X-API-Key") != esperada:
+                central.auditar("API_NO_AUTORIZADA", "?", self.client_address[0], f"{self.command} {self.path}")
+                self.responder_json(401, {"error": "API key incorrecta"})
+                return False
+            return True
+
+        def do_PUT(self):
+            self.ejecutar_sin_romper(self.atender_put)
+
+        def do_DELETE(self):
+            self.ejecutar_sin_romper(self.atender_delete)
+
+        def atender_put(self):
+            if not self.tiene_api_key():
+                return
+            try:
+                cuerpo = self.leer_json()
+            except ValueError:
+                return self.responder_json(400, {"error": "JSON no valido"})
+            resultado = API_Central.atender_put(central, self.path.split("?")[0], cuerpo, self.client_address[0])
+            self.responder_json(*(resultado or (404, {"error": "ruta no encontrada"})))
+
+        def atender_delete(self):
+            if not self.tiene_api_key():
+                return
+            resultado = API_Central.atender_delete(central, self.path.split("?")[0], self.client_address[0])
+            self.responder_json(*(resultado or (404, {"error": "ruta no encontrada"})))
 
     return ManejadorHttp
 

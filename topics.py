@@ -123,7 +123,7 @@ TOPIC_IRRIGATION_FINISHED = "irrigation-finished"          # DURABLE
 # Lo que publica CENTRAL para los operarios
 TOPIC_IRRIGATION_SUMMARY = "irrigation-summary"            # DURABLE
 TOPIC_AVAILABLE_STATIONS = "available-stations"
-TOPIC_FLOW_OPERATORS = "irrigation-flow-to-operator" #Central republica el caudal para los FO, descifrado
+TOPIC_FLOW_FOR_OPERATORS = "irrigation-flow-to-operator"   # CENTRAL re-publica el caudal (en claro) para los FO
 
 
 ALL_TOPICS = [TOPIC_IRRIGATION_REQUEST, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
@@ -131,7 +131,7 @@ ALL_TOPICS = [TOPIC_IRRIGATION_REQUEST, TOPIC_PROGRESS_OF_IRRIGATION_REQUEST,
               TOPIC_REPLY_TO_STATION_COMMAND, TOPIC_STATION_STATUS,
               TOPIC_IRRIGATION_FLOW_READING, TOPIC_IRRIGATION_FINISHED,
               TOPIC_IRRIGATION_SUMMARY, TOPIC_AVAILABLE_STATIONS,
-              TOPIC_STOP_IRRIGATION_REQUEST, TOPIC_FLOW_OPERATORS]
+              TOPIC_STOP_IRRIGATION_REQUEST, TOPIC_FLOW_FOR_OPERATORS]
 
 # ------------------------- Grupos de consumidores -------------------------
 GROUP_CENTRAL_EVENTS = "central-events"                                 # efimero

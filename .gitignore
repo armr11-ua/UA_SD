@@ -227,5 +227,15 @@ Base_Datos.sqlite
 .vscode/
 
 
-.archify/
 
+
+#claves privadas y secretos (NUNCA a git)
+certs/*.key
+certs/*.srl
+certs/*.csr
+certs/openssl_wm.cnf
+**/ws_*_credencial.json
+auditoria.log
+node_modules/
+Base_Datos.sqlite-wal
+Base_Datos.sqlite-shm

@@ -1,0 +1,6 @@
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1
+ENV TZ=CET-1CEST,M3.5.0,M10.5.0/3
+WORKDIR /app
+COPY WM_W/ ./WM_W/
+ENTRYPOINT ["python", "-u", "WM_W/WM_W.py"]
