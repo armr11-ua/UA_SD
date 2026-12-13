@@ -26,7 +26,7 @@ class OficinaMeteorologica:
         self.api_key_openweather = api_key_openweather
         self.lock = threading.Lock()
         self.ultimas_ciudades = {}
-        self.ultimo_estado = {}          # idWS -> alerta (para escribir solo los cambios)
+        self.ultimo_estado = {}          # idWS -> (ciudad, alerta) (para escribir solo los cambios)
 
     def log(self, texto):
         print(f"[WM_W {time.strftime('%H:%M:%S')}] {texto}", flush=True)
@@ -111,8 +111,8 @@ class OficinaMeteorologica:
                 except (urllib.error.URLError, OSError) as error:
                     self.log(f"WS {ws_id}: imposible conectar con API_Central ({error})")
                     continue
-                if self.ultimo_estado.get(ws_id) != alerta:
-                    self.ultimo_estado[ws_id] = alerta
+                if self.ultimo_estado.get(ws_id) != (ciudad, alerta):      # nueva ciudad o cambio de alerta
+                    self.ultimo_estado[ws_id] = (ciudad, alerta)
                     self.log(f"WS {ws_id} ({clima['ciudad']}, {clima['temperatura']} C, "
                              f"{clima['descripcion']}): {'ALERTA ' + motivo if alerta else 'clima favorable'}")
             time.sleep(PERIODO_S)

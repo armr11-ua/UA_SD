@@ -217,9 +217,7 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-#servicios
-servicios1.json
-servicios2.json
+# servicios1.json / servicios2.json SI van a git: los monta compose.fo.yml
 
 #BD
 Base_Datos.sqlite

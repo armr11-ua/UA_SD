@@ -1,22 +1,26 @@
-# docker compose -f compose.fo.yml up --build   (PC LAB 1: 7 FO + WM_W)
-#   Panel del FO j: http://localhost:8080+j  (FO 1 -> 8081, FO 2 -> 8082...)
+# docker compose -p wm-fo -f compose.fo.yml up --build -d   (PC LAB 1: 2 FO + WM_W)
+#   Panel del FO j: http://localhost:8080+j  (FO 1 -> 8081, FO 2 -> 8082)
 #   Menu de WM_W (cambiar ciudades en caliente):  docker attach wm-w   (salir: Ctrl+P Ctrl+Q)
+#   Para anadir el FO N: copiar el bloque de fo2, cambiar 2 -> N (nombre, id, puerto 808N) y el PAIS.
 services:
+  # ---------------- FO 1 (Espana) ----------------
   fo1:
-    build:
+    build:                                  # solo el primer FO construye la imagen wm-fo
       context: .
       dockerfile: WM_FO/Dockerfile.fo
     image: wm-fo
     container_name: wm-fo1
+    # WM_FO.py <broker> <id_operario> [fichero_servicios]   (con fichero, lanza la lista al arrancar)
     command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "1", "servicios1.json"]
     environment:
       PAIS: ES
       HOST_IP: ${HOST_IP:-}
     ports:
-      - 8081:8081
+      - 8081:8081                           # PC:contenedor (el panel escucha en 8081 dentro)
     volumes:
       - ./servicios1.json:/app/servicios1.json:ro
 
+  # ---------------- FO 2 (Francia) ----------------
   fo2:
     image: wm-fo
     container_name: wm-fo2
@@ -29,62 +33,14 @@ services:
     volumes:
       - ./servicios2.json:/app/servicios2.json:ro
 
-  fo3:
-    image: wm-fo
-    container_name: wm-fo3
-    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "3"]
-    environment:
-      PAIS: PT
-      HOST_IP: ${HOST_IP:-}
-    ports:
-      - 8083:8081
-
-  fo4:
-    image: wm-fo
-    container_name: wm-fo4
-    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "4"]
-    environment:
-      PAIS: IT
-      HOST_IP: ${HOST_IP:-}
-    ports:
-      - 8084:8081
-
-  fo5:
-    image: wm-fo
-    container_name: wm-fo5
-    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "5"]
-    environment:
-      PAIS: DE
-      HOST_IP: ${HOST_IP:-}
-    ports:
-      - 8085:8081
-
-  fo6:
-    image: wm-fo
-    container_name: wm-fo6
-    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "6"]
-    environment:
-      PAIS: UK
-      HOST_IP: ${HOST_IP:-}
-    ports:
-      - 8086:8081
-
-  fo7:
-    image: wm-fo
-    container_name: wm-fo7
-    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "7"]
-    environment:
-      PAIS: NL
-      HOST_IP: ${HOST_IP:-}
-    ports:
-      - 8087:8081
-
+  # ---------------- Oficina meteorologica ----------------
   wm-w:
     build:
       context: .
       dockerfile: WM_W/Dockerfile.w
     image: wm-w
     container_name: wm-w
+    # WM_W.py <url_api_central> [ciudades.json]
     command: ["${API_CENTRAL_URL:?define API_CENTRAL_URL en .env}"]
     stdin_open: true
     tty: true
@@ -92,4 +48,4 @@ services:
       OPENWEATHER_API_KEY: ${OPENWEATHER_API_KEY:?define OPENWEATHER_API_KEY en .env}
       API_KEY: ${API_KEY:?define API_KEY en .env}
     volumes:
-      - ./WM_W/ciudades.json:/app/WM_W/ciudades.json
+      - ./WM_W/ciudades.json:/app/WM_W/ciudades.json   # el menu lo modifica y se ve tambien en el PC

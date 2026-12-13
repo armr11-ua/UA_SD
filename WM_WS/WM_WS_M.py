@@ -64,6 +64,7 @@ class Monitor:
         self.permiso_para_autenticar = threading.Event() #- si central revoca, + la op 3 
         self.permiso_para_autenticar.set()
         self.ip_declarada = os.environ.get("HOST_IP", "")
+        self.denegacion_sin_alta_vista = False #para mostrar la denegacion de central sin alta solo una vez
 
 
 
@@ -179,6 +180,11 @@ class Monitor:
            # return False
 
         if not self.credencial:
+            # Sin alta en WM_Registry: se intenta UNA vez para que sea CENTRAL quien deniegue (y lo audite)
+            if not self.denegacion_sin_alta_vista:
+                self.denegacion_sin_alta_vista = True
+                respuesta = request(sock, mensaje(AUTH, self.ws_id, self.pais, "-", self.ip_declarada))
+                self.escribir_log(f"Autenticacion rechazada por CENTRAL: {respuesta}")
             self.escribir_log("Sin credencial: date de alta en WM_Registry (opcion 1)")
             return False
         prueba = crear_prueba(self.credencial, self.ws_id)

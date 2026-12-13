@@ -3,57 +3,278 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>WaterManagement - Front</title>
+  <title>Estaciones de riego | WaterManagement</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap" rel="stylesheet">
   <style>
-    body { font-family: system-ui, Segoe UI, sans-serif; margin: 20px; background: #f4f6f8; color: #222; }
-    h1 { margin: 0 0 4px; }
-    h2 { margin-top: 28px; font-size: 1.1em; }
-    #aviso { color: #b00020; font-weight: bold; min-height: 1.2em; }
-    table { border-collapse: collapse; width: 100%; background: #fff; }
-    th, td { border: 1px solid #ccc; padding: 5px 8px; text-align: left; font-size: .92em; }
-    th { background: #e3e7eb; }
-    .DISPONIBLE { background: #c8f7c5; }
-    .REGANDO { background: #c8f7c5; animation: parpadeo 1s infinite; }
-    .FUGA { background: #ff9e9e; }
-    .FUERA_DE_SERVICIO { background: #ffd27f; }
-    .DESCONECTADA { background: #d6d6d6; color: #555; }
-    @keyframes parpadeo { 50% { background: #7be07b; } }
-    .columnas { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
-    #logs { background: #111; color: #ddd; font-family: Consolas, monospace; font-size: .85em;
-            list-style: none; padding: 10px; max-height: 260px; overflow-y: auto; }
+    :root {
+      --papel: #EDF1EE;
+      --papel-claro: #F7F9F7;
+      --tinta: #16302D;
+      --tinta-suave: #4B605C;
+      --linde: #BCC8C1;
+      --agua: #2A78A6;
+      --agua-clara: #D3E6F0;
+      --campo: #5B8A3C;
+      --campo-claro: #E3ECD8;
+      --oxido: #B03A2E;
+      --oxido-claro: #F4DEDA;
+      --ocre: #B7821A;
+      --ocre-claro: #F4EAD2;
+      --piedra: #8E928B;
+      --piedra-claro: #E2E4E0;
+
+      --ancho: "wdth" 100;
+      --sm: .8125rem;
+      --base: 1rem;
+      --md: 1.25rem;
+      --lg: 1.75rem;
+      --xl: clamp(2rem, 4.5vw, 3.25rem);
+    }
+
+    * { box-sizing: border-box; }
+    html { background: var(--papel); }
+    body {
+      margin: 0;
+      font-family: "Archivo", system-ui, "Segoe UI", sans-serif;
+      font-size: var(--base);
+      line-height: 1.45;
+      color: var(--tinta);
+      background: var(--papel);
+    }
+    .marco { max-width: 1320px; margin: 0 auto; padding: 2.5rem clamp(1rem, 4vw, 3rem) 4rem; }
+    :focus-visible { outline: 3px solid var(--agua); outline-offset: 2px; }
+
+    /* ---------- Cabecera ---------- */
+    .cabecera {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 1rem 2rem;
+      align-items: end;
+      padding-bottom: 1.5rem;
+      border-bottom: 2px solid var(--tinta);
+    }
+    .marca { margin: 0 0 .25rem; font-size: var(--sm); color: var(--tinta-suave); font-weight: 500; }
+    h1 {
+      margin: 0;
+      font-size: var(--xl);
+      line-height: 1;
+      font-weight: 750;
+      font-variation-settings: "wdth" 125;
+      letter-spacing: -.01em;
+    }
+    .pulso { text-align: right; font-size: var(--sm); color: var(--tinta-suave); }
+    .pulso strong { display: block; font-size: var(--md); color: var(--tinta); font-weight: 600;
+                    font-variant-numeric: tabular-nums; }
+    .pulso .punto { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%;
+                    background: var(--campo); margin-right: .35rem; vertical-align: .05em; }
+    .sin-conexion .pulso .punto { background: var(--oxido); }
+
+    .aviso {
+      display: none;
+      margin: 1rem 0 0;
+      padding: .75rem 1rem;
+      background: var(--oxido-claro);
+      border-left: 4px solid var(--oxido);
+      color: #7A2219;
+      max-width: 72ch;
+    }
+    .sin-conexion .aviso { display: block; }
+
+    /* Leyenda = recuento por estado */
+    .leyenda { display: flex; flex-wrap: wrap; gap: .5rem 1.75rem; margin: 1.25rem 0 1.5rem; padding: 0; list-style: none; }
+    .leyenda li { display: flex; align-items: center; gap: .5rem; font-size: var(--sm); color: var(--tinta-suave); }
+    .leyenda .muestra { width: 1.1rem; height: 1.1rem; border: 1px solid rgba(22,48,45,.35); }
+    .leyenda b { color: var(--tinta); font-size: var(--base); font-weight: 650; font-variant-numeric: tabular-nums; }
+
+    /* ---------- Parcelas ---------- */
+    .campo {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+      gap: 1px;
+      background: var(--linde);
+      border: 1px solid var(--linde);
+    }
+    .campo-vacio { padding: 3rem 1.5rem; background: var(--papel-claro); color: var(--tinta-suave); grid-column: 1 / -1; }
+
+    .parcela {
+      position: relative;
+      overflow: hidden;
+      min-height: 230px;
+      padding: 1.1rem 1.2rem 1rem;
+      display: flex;
+      background-color: var(--papel-claro);
+      transition: background-color .4s ease;
+    }
+    .contenido { position: relative; z-index: 1; display: flex; flex-direction: column; width: 100%; }
+
+    /* Tramas de mapa por estado */
+    .DISPONIBLE {
+      background-color: var(--campo-claro);
+      background-image: repeating-linear-gradient(90deg, transparent 0 13px, rgba(91,138,60,.13) 13px 14px);
+    }
+    .REGANDO {
+      background-color: var(--campo-claro);
+      background-image: repeating-linear-gradient(90deg, transparent 0 13px, rgba(91,138,60,.13) 13px 14px);
+    }
+    .FUGA {
+      background-color: var(--oxido-claro);
+      background-image: repeating-linear-gradient(-45deg, transparent 0 9px, rgba(176,58,46,.16) 9px 11px);
+    }
+    .FUERA_DE_SERVICIO {
+      background-color: var(--ocre-claro);
+      background-image:
+        repeating-linear-gradient(0deg, transparent 0 15px, rgba(183,130,26,.16) 15px 16px),
+        repeating-linear-gradient(90deg, transparent 0 15px, rgba(183,130,26,.16) 15px 16px);
+    }
+    .DESCONECTADA { background-color: var(--piedra-claro); }
+    .DESCONECTADA .contenido { color: #5E625C; }
+
+    /* Agua subiendo en la parcela que riega */
+    .agua {
+      position: absolute; left: 0; right: 0; bottom: 0;
+      height: 0;
+      background: rgba(42,120,166,.18);
+      transition: height .8s ease;
+      pointer-events: none;
+    }
+    .agua::before {
+      content: "";
+      position: absolute; left: 0; right: 0; top: -10px; height: 10px;
+      background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='10' viewBox='0 0 80 10'%3E%3Cpath d='M0 6 Q20 0 40 6 T80 6 V10 H0Z' fill='%232A78A6' fill-opacity='.18'/%3E%3C/svg%3E") repeat-x;
+      background-size: 80px 10px;
+      animation: oleaje 3.5s linear infinite;
+    }
+    .REGANDO .agua { height: 46%; }
+    @keyframes oleaje { to { background-position-x: 80px; } }
+
+    .parcela-cabeza { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+    .ws-id {
+      margin: 0;
+      font-size: var(--lg);
+      line-height: 1;
+      font-weight: 750;
+      font-variation-settings: "wdth" 125;
+      font-variant-numeric: tabular-nums;
+    }
+    .estado { font-weight: 650; font-size: var(--sm); }
+    .REGANDO .estado { color: var(--agua); }
+    .DISPONIBLE .estado { color: #3F6527; }
+    .FUGA .estado { color: var(--oxido); }
+    .FUERA_DE_SERVICIO .estado { color: #8A5F0D; }
+    .lugar { margin: .35rem 0 0; color: var(--tinta-suave); font-size: var(--sm); }
+
+    .lectura { margin-top: auto; padding-top: 1rem; display: flex; gap: 1.5rem; }
+    .lectura div { display: flex; flex-direction: column; }
+    .lectura span { font-size: var(--sm); color: var(--tinta-suave); }
+    .lectura strong {
+      font-size: var(--lg); line-height: 1.1; font-weight: 600;
+      font-variation-settings: "wdth" 80;
+      font-variant-numeric: tabular-nums;
+      color: #1D5A7E;
+    }
+    .reposo { margin-top: auto; padding-top: 1rem; font-size: var(--sm); color: var(--tinta-suave); }
+
+    .detalles {
+      margin: .9rem 0 0; padding-top: .7rem;
+      border-top: 1px solid rgba(22,48,45,.18);
+      display: grid; grid-template-columns: auto 1fr; gap: .15rem .9rem;
+      font-size: var(--sm);
+      font-variation-settings: "wdth" 85;
+    }
+    .detalles dt { color: var(--tinta-suave); }
+    .detalles dd { margin: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .alerta-clima { color: var(--oxido); font-weight: 650; }
+
+    .sin-conexion .campo { opacity: .6; }
+
+    /* ---------- Secciones secundarias ---------- */
+    h2 { margin: 3rem 0 .9rem; font-size: var(--md); font-weight: 650; font-variation-settings: "wdth" 110; }
+    .dos { display: grid; grid-template-columns: 1fr 1fr; gap: 0 3rem; }
+
+    .filas { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--linde); }
+    .filas li { display: flex; justify-content: space-between; gap: 1rem; padding: .6rem 0;
+                border-bottom: 1px solid var(--linde); font-size: .9375rem; }
+    .filas .quien { font-weight: 600; font-variant-numeric: tabular-nums; }
+    .filas .que { color: var(--tinta-suave); text-align: right; }
+    .filas .activo { color: var(--agua); font-weight: 600; }
+    .filas .grave { color: var(--oxido); }
+    .filas .vacio { color: var(--tinta-suave); }
+
+    .tabla-scroll { max-height: 360px; overflow: auto; border-top: 1px solid var(--linde); }
+    table { border-collapse: collapse; width: 100%; font-size: var(--sm); font-variation-settings: "wdth" 88; }
+    th, td { text-align: left; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--linde); vertical-align: top; }
+    th { position: sticky; top: 0; background: var(--papel); font-weight: 600; color: var(--tinta-suave); }
+    td.fecha { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--tinta-suave); }
+    td.accion { font-weight: 650; }
+
+    details { margin-top: 3rem; }
+    summary { cursor: pointer; font-size: var(--md); font-weight: 650; font-variation-settings: "wdth" 110; }
+    .logs {
+      list-style: none; margin: .9rem 0 0; padding: 1rem 1.2rem;
+      max-height: 300px; overflow-y: auto;
+      background: var(--tinta); color: #D7E3DF;
+      font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: .8rem; line-height: 1.6;
+    }
+
+    @media (max-width: 760px) {
+      .cabecera { grid-template-columns: 1fr; }
+      .pulso { text-align: left; }
+      .dos { grid-template-columns: 1fr; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .agua::before { animation: none; }
+      .agua, .parcela { transition: none; }
+    }
   </style>
 </head>
 <body>
-  <h1>WaterManagement</h1>
-  <div>Vista pública de solo lectura (datos de API_Central, se refresca cada 2 s)</div>
-  <div id="aviso"></div>
+  <div class="marco" id="raiz">
+    <header class="cabecera">
+      <div>
+        <p class="marca">WaterManagement</p>
+        <h1>Estaciones de riego</h1>
+      </div>
+      <div class="pulso" aria-live="polite">
+        <span class="punto" aria-hidden="true"></span><span id="estado-conexion">Conectando con la central</span>
+        <strong id="hora">--:--:--</strong>
+      </div>
+    </header>
+    <p class="aviso" id="aviso" role="alert"></p>
 
-  <h2>Watering Stations</h2>
-  <table>
-    <thead><tr><th>ID</th><th>Ubicación</th><th>País</th><th>Estado</th><th>Registro</th><th>Token</th>
-               <th>IP</th><th>Caudal (L/min)</th><th>Volumen (L)</th><th>Operario</th><th>Clima</th></tr></thead>
-    <tbody id="tabla-ws"></tbody>
-  </table>
+    <ul class="leyenda" id="leyenda" aria-label="Estaciones por estado"></ul>
 
-  <div class="columnas">
-    <div>
-      <h2>Operarios</h2>
-      <table><thead><tr><th>Operario</th><th>Situación</th></tr></thead><tbody id="operarios"></tbody></table>
+    <section aria-label="Estaciones">
+      <div class="campo" id="campo"></div>
+    </section>
+
+    <div class="dos">
+      <section>
+        <h2>Operarios</h2>
+        <ul class="filas" id="operarios"></ul>
+      </section>
+      <section>
+        <h2>Alertas climáticas</h2>
+        <ul class="filas" id="alertas"></ul>
+      </section>
     </div>
-    <div>
-      <h2>Alertas climáticas</h2>
-      <table><thead><tr><th>WS</th><th>Ciudad</th><th>Temp.</th><th>Motivo</th></tr></thead><tbody id="alertas"></tbody></table>
-    </div>
+
+    <section>
+      <h2>Auditoría</h2>
+      <div class="tabla-scroll">
+        <table>
+          <thead><tr><th>Fecha</th><th>Módulo</th><th>Acción</th><th>Quién</th><th>IP</th><th>Descripción</th></tr></thead>
+          <tbody id="auditoria"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <details open>
+      <summary>Registro de la central</summary>
+      <ul class="logs" id="logs"></ul>
+    </details>
   </div>
-
-  <h2>Auditoría (últimos eventos)</h2>
-  <table>
-    <thead><tr><th>Fecha</th><th>Módulo</th><th>Acción</th><th>Quién</th><th>IP</th><th>Descripción</th></tr></thead>
-    <tbody id="auditoria"></tbody>
-  </table>
-
-  <h2>Logs de Central</h2>
-  <ul id="logs"></ul>
 
   <script src="app.js"></script>
 </body>

@@ -1,6 +1,7 @@
 """WM_BD - Base de datos SQLite de WM_Central (WS, operarios, historico de riegos y, en R2,
 registro, claves de sesion y auditoria)."""
 import sqlite3
+import time
 import threading
 
 from topics import DESCONECTADA
@@ -110,9 +111,10 @@ class BaseDatos:
         return self.ejecutar("INSERT OR IGNORE INTO OPERARIO(idOperario) VALUES (?)", (operario,))
 
     def guardar_riego(self, operario, ws_id, estado, motivo, volumen, duracion):
-        return self.ejecutar("INSERT INTO RIEGO(operario, ws, estado, motivo, volumen, duracion) "
-                             "VALUES (?,?,?,?,?,?)",
-                             (operario, ws_id, estado, motivo, volumen, duracion))
+        # Hora local explicita: el DEFAULT CURRENT_TIMESTAMP de SQLite es UTC (1 h menos que la auditoria)
+        return self.ejecutar("INSERT INTO RIEGO(operario, ws, estado, motivo, volumen, duracion, timestamp) "
+                             "VALUES (?,?,?,?,?,?,?)",
+                             (operario, ws_id, estado, motivo, volumen, duracion, time.strftime("%Y-%m-%d %H:%M:%S")))
 
     # ------------------ Release 2 ------------------
     def crear_tablas(self):
@@ -132,8 +134,8 @@ class BaseDatos:
 
     # --- Registry ---
     def guardar_registro(self, ws_id, ubicacion, pais, credencial):
-        return self.ejecutar("INSERT INTO REGISTRO(idWS, ubicacion, pais, credencial) VALUES (?,?,?,?)",
-                             (ws_id, ubicacion, pais, credencial))
+        return self.ejecutar("INSERT INTO REGISTRO(idWS, ubicacion, pais, credencial, fecha_alta) VALUES (?,?,?,?,?)",
+                             (ws_id, ubicacion, pais, credencial, time.strftime("%Y-%m-%d %H:%M:%S")))
 
     def obtener_registro(self, ws_id):
         """(ubicacion, pais, credencial) o None si la WS no esta dada de alta."""

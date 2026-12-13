@@ -8,7 +8,14 @@ if [ -n "$REGISTRY_KEY_PEM" ]; then
   chmod 600 /tmp/registry.key
 fi
 
-python -u WM_Registry/WM_Registry.py "${REGISTRY_PORT:-8443}" "$DB_PATH" \
-       certs/registry.crt "${REGISTRY_KEY_FILE:-/tmp/registry.key}" &
+# Si el Registry se cae, se relanza solo sin tocar la Central (resiliencia: se reinicia el minimo)
+(
+  while true; do
+    python -u WM_Registry/WM_Registry.py "${REGISTRY_PORT:-8443}" "$DB_PATH" \
+           certs/registry.crt "${REGISTRY_KEY_FILE:-/tmp/registry.key}"
+    echo "[REGISTRY] WM_Registry caido. Reiniciandolo en 3 s..."
+    sleep 3
+  done
+) &
 
 exec python -u WM_Central/WM_Central.py "$CENTRAL_PORT" "${KAFKA_BROKER:?define KAFKA_BROKER}" "$DB_PATH"

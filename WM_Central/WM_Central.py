@@ -111,16 +111,19 @@ class EstacionRiego:
     clave: Optional[str] = None             # clave de sesion Fernet (None = sin autenticar / revocada)
     clave_anterior: Optional[str] = None    # solo para descifrar tickets que llegan tras una revocacion
     clave_revocada: bool = False
+    pendiente_reactivar: bool = False       # tras revocar: ACTIVATE al recibir algo cifrado con la clave nueva
     alerta_clima: bool = False
     bloqueada_por_clima: bool = False
     clima: dict = field(default_factory=dict)
 
     def estado_real(self):
         """Estado que se muestra, combinando lo que dicen el Monitor y el Engine."""
+        if self.clave_revocada:
+            # Va antes que DESCONECTADA: tras revocar, el Monitor corta y espera a la opcion 3,
+            # pero la WS debe verse FUERA DE SERVICIO (naranja) hasta que se re-autentique
+            return FUERA_DE_SERVICIO
         if not self.conectada:
             return DESCONECTADA
-        if self.clave_revocada:
-            return FUERA_DE_SERVICIO        #sin claves no puede operar
         if self.monitor_reporta_averia or self.engine_reporta_averia:
             return FUGA
         return self.estado_engine
@@ -405,6 +408,7 @@ class Central:
             estacion.clave_anterior = estacion.clave
             estacion.clave = None
             estacion.clave_revocada = True
+            estacion.pendiente_reactivar = True
             self.guardar_estado_en_bd_si_cambio(estacion)
         self.base_datos.borrar_clave(ws_id)
         self.auditar("CLAVE_REVOCADA", quien, ip, f"Claves de la WS {ws_id} borradas: fuera de servicio", ws=ws_id)
@@ -426,9 +430,11 @@ class Central:
             self.auditar("CLIMA_RESTABLECIDO", "WM_W", ip, f"WS {ws_id}: OpenWeather vuelve a responder")
         if cambio:
             accion = "ALERTA_CLIMA" if alerta else "ALERTA_CLIMA_CANCELADA"
+            # Parametros con nombre propio: "descripcion" ya es un argumento de auditar() y no puede repetirse
             self.auditar(accion, "WM_W", ip,
                          f"WS {ws_id}: {datos_clima.get('motivo') or datos_clima.get('descripcion')}",
-                         **datos_clima)
+                         ws=ws_id, ciudad=datos_clima.get("ciudad"),
+                         temperatura=datos_clima.get("temperatura"), tiempo=datos_clima.get("descripcion"))
             self.escribir_log(f"WM_W: {accion} en WS {ws_id} ({datos_clima.get('ciudad')}, "
                               f"{datos_clima.get('temperatura')} C)")
         self.aplicar_clima(ws_id)
@@ -664,9 +670,28 @@ class Central:
             except (InvalidToken, ValueError, KeyError, TypeError):
                 continue
             self.marcar_cifrado_correcto(ws_id)
+            if estacion is not None and clave == estacion.clave:     # clave ACTUAL (no la anterior)
+                self.reactivar_tras_revocacion(ws_id)
             return datos_en_claro
         self.marcar_cifrado_incorrecto(ws_id, topic)
         return None
+
+    def reactivar_tras_revocacion(self, ws_id):
+        """Tras 'Restaurar claves', la WS recupera el servicio al re-autenticarse (opcion 3 del Monitor).
+        Se espera al primer mensaje de la WS cifrado con la clave NUEVA: asi es seguro que el Engine
+        ya la tiene y entiende el ACTIVATE (si se enviase antes, lo descartaria por no poder descifrarlo)."""
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            if not estacion or not estacion.pendiente_reactivar or estacion.clave_revocada:
+                return
+            estacion.pendiente_reactivar = False
+            pais = estacion.pais
+            if estacion.alerta_clima:           # con alerta climatica sigue parada; se reactivara al cancelarse
+                estacion.bloqueada_por_clima = True
+                return
+        self.enviar_cifrado(TOPIC_STATION_COMMAND, ws_id, {"cmd": CMD_ACTIVATE, "idWS": ws_id}, pais)
+        self.productor.flush()
+        self.escribir_log(f"WS {ws_id} re-autenticada con clave nueva: vuelve a estar en servicio")
 
     def marcar_cifrado_incorrecto(self, ws_id, topic):
         """Un mensaje de la WS no se puede descifrar (clave distinta en un extremo o mensaje alterado).
@@ -748,7 +773,8 @@ class Central:
         if estacion.clave is None:
             return "La WS no tiene clave de cifrado"                        # R2
         if estacion.estado_real() != DISPONIBLE:
-            return f"WS no disponible (estado: {estacion.estado_real()})"
+            estado = estacion.estado_real().replace("_", " ").lower()
+            return f"WS {estacion.id} no disponible. WS {estado}"   # p. ej. "WS 3 no disponible. WS fuera de servicio"
         return ""
 
 
@@ -966,7 +992,9 @@ class Central:
                            "estado": estacion.estado_real(),
                            "caudal": round(estacion.caudal, 1),
                            "volumen": round(estacion.volumen, 2),
-                           "operario": estacion.operario}
+                           "operario": estacion.operario,
+                           "alerta_clima": estacion.alerta_clima,      # R2: clima de WM_W tambien en el panel
+                           "clima": estacion.clima}
                           for estacion in sorted(self.estaciones.values(),
                                                  key=lambda estacion: estacion.id)]
             logs = list(self.logs)[-LINEAS_LOG_EN_PANEL:]
@@ -1150,6 +1178,7 @@ HTML = r"""<!doctype html>
           <th>Caudal (L/min)</th>
           <th>Volumen (L)</th>
           <th>Operario</th>
+          <th>Clima (WM_W)</th>
         </tr>
       </thead>
       <tbody id="tabla"></tbody>
@@ -1223,7 +1252,23 @@ HTML = r"""<!doctype html>
           <td>${caudal}</td>
           <td>${volumen}</td>
           <td>${operario}</td>
+          <td>${textoClima(estacion)}</td>
         </tr>`;
+    }
+
+    function textoClima(estacion) {
+      const clima = estacion.clima || {};
+      if (clima.temperatura === undefined || clima.temperatura === null) {
+        return clima.error ? '<span style="color:#b00020">Sin datos de OpenWeather</span>' : '—';
+      }
+      let texto = `${escapar(clima.ciudad)} ${escapar(clima.temperatura)} °C`;
+      if (estacion.alerta_clima) {
+        texto = `<b style="color:#b00020">ALERTA</b> ${texto}`;
+      }
+      if (clima.error) {
+        texto += ' <span style="color:#b00020">(OpenWeather no disponible: último dato)</span>';
+      }
+      return texto;
     }
 
     function pintarTabla(estado) {
