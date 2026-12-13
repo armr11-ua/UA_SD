@@ -26,7 +26,7 @@ from protocol import (
     CENTRAL_OK, CLAVE, HEALTH, ID, KO, OK, SEP,
     handshake, receive_message, send_message,
 )
-from cifrado import ProductorCifrado, desenvolver
+from cifrado import ProductorCifrado, desenvolver, generar_clave
 
 from topics import (
     AUTORIZADO, CMD_ACTIVATE, CMD_BLOCK, CMD_START, CMD_STOP,
@@ -107,7 +107,8 @@ class Motor:
         self.sesion = None                        # SesionRiego en curso (o None)
 
         self.productor = None
-        self.clave = None  
+        self.clave = None
+        self.clave_buena = None                   # (demo) clave real mientras se simula una incorrecta
         self.consumidor = None
         self.particiones_asignadas = None
         self.directorio_estado = os.environ.get("WS_STATE_DIR", ".")
@@ -195,6 +196,7 @@ class Motor:
         # mensaje() convierte None en el texto "None": si el Monitor aun no tiene clave, la tratamos como None
         if len(campos) > 3 and campos[3] not in ("", "None"):
             self.clave = campos[3]
+            self.clave_buena = None               # una clave nueva anula la simulacion
         self.id_asignado.set()
         self.conectado_al_monitor = True
         self.escribir_log(f"Conectado al Monitor, ID asignado (pais {self.pais}, "
@@ -211,6 +213,7 @@ class Motor:
                 send_message(sock, self.respuesta_de_salud())
             elif consulta.startswith(CLAVE + SEP):
                 self.clave = consulta.split(SEP, 1)[1]
+                self.clave_buena = None           # una clave nueva anula la simulacion
                 self.escribir_log("Nueva clave de cifrado recibida del Monitor")
                 send_message(sock, OK)
 
@@ -325,7 +328,7 @@ class Motor:
         try:
             datos = desenvolver(self.clave, datos)
         except Exception:
-            self.escribir_log("Mensaje que no se puede descifrar (clave revocada o alterado): descartado")
+            self.escribir_log("Mensajes con WM_Central no comprensibles (clave incorrecta o revocada): descartado")
             return
 
         if mensaje_kafka.topic() == TOPIC_STATION_COMMAND:
@@ -554,13 +557,30 @@ class Motor:
         while True:
             time.sleep(3600)
 
+    def alternar_clave_incorrecta(self):
+        """Opcion 5 (demo de la guia de correccion): cambia la clave SOLO en este extremo. Central deja de
+        entender a esta WS ("Mensajes no comprensibles") y esta WS deja de entender a Central. Pulsar otra
+        vez restaura la clave buena y el sistema se recupera solo, sin reiniciar nada."""
+        if self.clave_buena is None:
+            if not self.clave:
+                return self.escribir_log("Todavia no hay clave de sesion: no se puede simular")
+            self.clave_buena = self.clave
+            self.clave = generar_clave()           # clave aleatoria que Central no conoce
+            self.escribir_log("SIMULACION: clave de cifrado del Engine cambiada (incorrecta)")
+        else:
+            self.clave = self.clave_buena
+            self.clave_buena = None
+            self.escribir_log("SIMULACION terminada: clave correcta restaurada")
+
     def menu(self):
         acciones = {"1": self.alternar_fuga_simulada,
                     "2": self.pedir_riego_manual,
                     "3": self.finalizar_riego_manual,
-                    "4": self.mostrar_estado}
+                    "4": self.mostrar_estado,
+                    "5": self.alternar_clave_incorrecta}
 
-        print("\n1) Simular fuga / reparar   2) Riego manual   3) Finalizar riego   4) Estado   q) Salir")
+        print("\n1) Simular fuga / reparar   2) Riego manual   3) Finalizar riego   4) Estado   "
+              "5) Simular clave incorrecta / restaurar   q) Salir")
         while True:
             try:
                 opcion = input().strip().lower()

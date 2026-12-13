@@ -1,3 +1,8 @@
+# docker compose -f compose.ws.yml up --build   (PC LAB 2: 7 WS, ES FR PT IT DE UK NL)
+#   Menu del Monitor (1 alta / 2 baja / 3 re-autenticar):  docker attach wm-wsN-monitor   (salir: Ctrl+P Ctrl+Q)
+#   Menu del Engine (fuga / riego manual / clave):          docker attach wm-wsN-engine
+#   Caida de un modulo:  docker kill wm-ws3-engine  /  docker start wm-ws3-engine
+services:
   ws1-monitor:
     build:
       context: .
@@ -16,3 +21,192 @@
       HOST_IP: ${HOST_IP:-}
     volumes:
       - ws1_monitor_state:/state
+
+  ws1-engine:
+    image: wm-ws
+    container_name: wm-ws1-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws1-monitor:7001"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws1_state:/state
+    depends_on:
+      - ws1-monitor
+
+  ws2-monitor:
+    image: wm-ws
+    container_name: wm-ws2-monitor
+    command: ["WM_WS/WM_WS_M.py", "7002", "${CENTRAL_HOST:?define CENTRAL_HOST en .env}", "${CENTRAL_PORT:?define CENTRAL_PORT en .env}", "2", "Zona-FR-2"]
+    stdin_open: true
+    tty: true
+    environment:
+      PAIS: FR
+      WS_STATE_DIR: /state
+      REGISTRY_HOST: ${REGISTRY_HOST:?define REGISTRY_HOST en .env}
+      REGISTRY_PORT: ${REGISTRY_PORT:?define REGISTRY_PORT en .env}
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+    volumes:
+      - ws2_monitor_state:/state
+
+  ws2-engine:
+    image: wm-ws
+    container_name: wm-ws2-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws2-monitor:7002"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws2_state:/state
+    depends_on:
+      - ws2-monitor
+
+  ws3-monitor:
+    image: wm-ws
+    container_name: wm-ws3-monitor
+    command: ["WM_WS/WM_WS_M.py", "7003", "${CENTRAL_HOST:?define CENTRAL_HOST en .env}", "${CENTRAL_PORT:?define CENTRAL_PORT en .env}", "3", "Zona-PT-3"]
+    stdin_open: true
+    tty: true
+    environment:
+      PAIS: PT
+      WS_STATE_DIR: /state
+      REGISTRY_HOST: ${REGISTRY_HOST:?define REGISTRY_HOST en .env}
+      REGISTRY_PORT: ${REGISTRY_PORT:?define REGISTRY_PORT en .env}
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+    volumes:
+      - ws3_monitor_state:/state
+
+  ws3-engine:
+    image: wm-ws
+    container_name: wm-ws3-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws3-monitor:7003"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws3_state:/state
+    depends_on:
+      - ws3-monitor
+
+  ws4-monitor:
+    image: wm-ws
+    container_name: wm-ws4-monitor
+    command: ["WM_WS/WM_WS_M.py", "7004", "${CENTRAL_HOST:?define CENTRAL_HOST en .env}", "${CENTRAL_PORT:?define CENTRAL_PORT en .env}", "4", "Zona-IT-4"]
+    stdin_open: true
+    tty: true
+    environment:
+      PAIS: IT
+      WS_STATE_DIR: /state
+      REGISTRY_HOST: ${REGISTRY_HOST:?define REGISTRY_HOST en .env}
+      REGISTRY_PORT: ${REGISTRY_PORT:?define REGISTRY_PORT en .env}
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+    volumes:
+      - ws4_monitor_state:/state
+
+  ws4-engine:
+    image: wm-ws
+    container_name: wm-ws4-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws4-monitor:7004"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws4_state:/state
+    depends_on:
+      - ws4-monitor
+
+  ws5-monitor:
+    image: wm-ws
+    container_name: wm-ws5-monitor
+    command: ["WM_WS/WM_WS_M.py", "7005", "${CENTRAL_HOST:?define CENTRAL_HOST en .env}", "${CENTRAL_PORT:?define CENTRAL_PORT en .env}", "5", "Zona-DE-5"]
+    stdin_open: true
+    tty: true
+    environment:
+      PAIS: DE
+      WS_STATE_DIR: /state
+      REGISTRY_HOST: ${REGISTRY_HOST:?define REGISTRY_HOST en .env}
+      REGISTRY_PORT: ${REGISTRY_PORT:?define REGISTRY_PORT en .env}
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+    volumes:
+      - ws5_monitor_state:/state
+
+  ws5-engine:
+    image: wm-ws
+    container_name: wm-ws5-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws5-monitor:7005"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws5_state:/state
+    depends_on:
+      - ws5-monitor
+
+  ws6-monitor:
+    image: wm-ws
+    container_name: wm-ws6-monitor
+    command: ["WM_WS/WM_WS_M.py", "7006", "${CENTRAL_HOST:?define CENTRAL_HOST en .env}", "${CENTRAL_PORT:?define CENTRAL_PORT en .env}", "6", "Zona-UK-6"]
+    stdin_open: true
+    tty: true
+    environment:
+      PAIS: UK
+      WS_STATE_DIR: /state
+      REGISTRY_HOST: ${REGISTRY_HOST:?define REGISTRY_HOST en .env}
+      REGISTRY_PORT: ${REGISTRY_PORT:?define REGISTRY_PORT en .env}
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+    volumes:
+      - ws6_monitor_state:/state
+
+  ws6-engine:
+    image: wm-ws
+    container_name: wm-ws6-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws6-monitor:7006"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws6_state:/state
+    depends_on:
+      - ws6-monitor
+
+  ws7-monitor:
+    image: wm-ws
+    container_name: wm-ws7-monitor
+    command: ["WM_WS/WM_WS_M.py", "7007", "${CENTRAL_HOST:?define CENTRAL_HOST en .env}", "${CENTRAL_PORT:?define CENTRAL_PORT en .env}", "7", "Zona-NL-7"]
+    stdin_open: true
+    tty: true
+    environment:
+      PAIS: NL
+      WS_STATE_DIR: /state
+      REGISTRY_HOST: ${REGISTRY_HOST:?define REGISTRY_HOST en .env}
+      REGISTRY_PORT: ${REGISTRY_PORT:?define REGISTRY_PORT en .env}
+      REGISTRY_CA: certs/ca.crt
+      HOST_IP: ${HOST_IP:-}
+    volumes:
+      - ws7_monitor_state:/state
+
+  ws7-engine:
+    image: wm-ws
+    container_name: wm-ws7-engine
+    command: ["WM_WS/WM_WS_E.py", "${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "ws7-monitor:7007"]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ws7_state:/state
+    depends_on:
+      - ws7-monitor
+
+volumes:
+  ws1_state:
+  ws1_monitor_state:
+  ws2_state:
+  ws2_monitor_state:
+  ws3_state:
+  ws3_monitor_state:
+  ws4_state:
+  ws4_monitor_state:
+  ws5_state:
+  ws5_monitor_state:
+  ws6_state:
+  ws6_monitor_state:
+  ws7_state:
+  ws7_monitor_state:

@@ -5,6 +5,13 @@ async function pedir(ruta) {
 }
 const escapar = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
+function textoClima(ws) {
+  const c = ws.clima || {};
+  let texto = c.ciudad ? `${escapar(c.ciudad)} ${escapar(c.temperatura)}°C ${ws.alerta_clima ? '<b style="color:#b00020">ALERTA</b>' : ''}` : '—';
+  if (c.error) texto += `<br><span style="color:#b00020">${escapar(c.error)}</span>`;
+  return texto;
+}
+
 function pintarWS(lista) {
   document.getElementById('tabla-ws').innerHTML = lista.map(ws => `
     <tr class="${escapar(ws.estado)}">
@@ -15,7 +22,7 @@ function pintarWS(lista) {
       <td>${ws.estado === 'REGANDO' ? ws.caudal : '—'}</td>
       <td>${ws.estado === 'REGANDO' ? ws.volumen : '—'}</td>
       <td>${escapar(ws.operario) || '—'}</td>
-      <td>${ws.clima && ws.clima.ciudad ? `${escapar(ws.clima.ciudad)} ${escapar(ws.clima.temperatura)}°C ${ws.alerta_clima ? '⚠️' : ''}` : '—'}</td>
+      <td>${textoClima(ws)}</td>
     </tr>`).join('');
 }
 
@@ -58,7 +65,7 @@ async function actualizar() {
     pintarAuditoria(auditoria); pintarLogs(logs);
     document.getElementById('aviso').textContent = '';
   } catch (error) {
-    document.getElementById('aviso').textContent = `⚠️ ${error.message}: los datos NO están actualizados`;
+    document.getElementById('aviso').textContent = `AVISO: ${error.message}: los datos NO están actualizados`;
   }
 }
 setInterval(actualizar, 2000);

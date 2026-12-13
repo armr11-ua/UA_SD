@@ -99,7 +99,11 @@ def atender_put(central, ruta, cuerpo, ip):
     coincidencia = RUTA_CLIMA.match(ruta)
     if not coincidencia:
         return None
-    datos_clima = {"ciudad": cuerpo.get("ciudad"), "temperatura": cuerpo.get("temperatura"),
+    if cuerpo.get("error"):                       # WM_W no puede acceder a OpenWeather
+        if not central.registrar_error_clima(coincidencia.group(1), str(cuerpo["error"]), ip):
+            return 404, {"error": "La WS no existe"}
+        return 200, {"ok": True}
+    datos_clima ={"ciudad": cuerpo.get("ciudad"), "temperatura": cuerpo.get("temperatura"),
                    "descripcion": cuerpo.get("descripcion"), "motivo": cuerpo.get("motivo", "")}
     if not central.actualizar_clima(coincidencia.group(1), bool(cuerpo.get("alerta")), datos_clima, ip):
         return 404, {"error": "La WS no existe"}

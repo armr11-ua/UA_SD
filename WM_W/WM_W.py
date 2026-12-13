@@ -86,23 +86,55 @@ class OficinaMeteorologica:
         while True:
             cache = {}                                   # una llamada por CIUDAD y ciclo (limite 60/min)
             for ws_id, ciudad in self.leer_ciudades().items():
+                # 1) OpenWeather. Si falla se avisa a Central, que mantiene el ultimo estado del clima
                 try:
                     if ciudad not in cache:
                         cache[ciudad] = self.consultar_clima(ciudad)
                     clima = cache[ciudad]
-                    alerta, motivo = self.es_clima_adverso(clima)
+                except urllib.error.HTTPError as error:              # 401 API key mala, 404 ciudad...
+                    self.problema_con_openweather(ws_id, ciudad, f"HTTP {error.code}")
+                    continue
+                except (urllib.error.URLError, OSError) as error:   # sin red / OpenWeather caido
+                    self.problema_con_openweather(ws_id, ciudad, f"sin conexion ({error})")
+                    continue
+                except (KeyError, ValueError) as error:             # JSON inesperado
+                    self.problema_con_openweather(ws_id, ciudad, f"respuesta inesperada ({error!r})")
+                    continue
+
+                # 2) API_Central
+                alerta, motivo = self.es_clima_adverso(clima)
+                try:
                     self.notificar_central(ws_id, alerta, clima, motivo)
-                    if self.ultimo_estado.get(ws_id) != alerta:
-                        self.ultimo_estado[ws_id] = alerta
-                        self.log(f"WS {ws_id} ({clima['ciudad']}, {clima['temperatura']} C, "
-                                 f"{clima['descripcion']}): {'ALERTA ' + motivo if alerta else 'clima favorable'}")
                 except urllib.error.HTTPError as error:
-                    self.log(f"WS {ws_id}: HTTP {error.code} ({error.url.split('?')[0]})")
+                    self.log(f"WS {ws_id}: API_Central responde HTTP {error.code}")
+                    continue
                 except (urllib.error.URLError, OSError) as error:
-                    self.log(f"WS {ws_id}: imposible conectar ({error})")
-                except (KeyError, ValueError) as error:
-                    self.log(f"WS {ws_id}: respuesta inesperada ({error!r})")
+                    self.log(f"WS {ws_id}: imposible conectar con API_Central ({error})")
+                    continue
+                if self.ultimo_estado.get(ws_id) != alerta:
+                    self.ultimo_estado[ws_id] = alerta
+                    self.log(f"WS {ws_id} ({clima['ciudad']}, {clima['temperatura']} C, "
+                             f"{clima['descripcion']}): {'ALERTA ' + motivo if alerta else 'clima favorable'}")
             time.sleep(PERIODO_S)
+
+    def problema_con_openweather(self, ws_id, ciudad, detalle):
+        """No se ha podido consultar el clima: se muestra aqui y se avisa a Central (panel y Front).
+        El detalle nunca lleva la URL: contiene la API key (appid=...) y no debe acabar en logs ni en el Front."""
+        texto = f"Imposible acceder al clima de {ciudad}. Conexion con OpenWeather no disponible: {detalle}"
+        self.log(f"WS {ws_id}: {texto}")
+        try:
+            self.enviar_a_central(ws_id, {"error": texto})
+        except OSError as error:
+            self.log(f"WS {ws_id}: tampoco se puede avisar a API_Central ({error})")
+
+    def enviar_a_central(self, ws_id, cuerpo):
+        """PUT /api/clima/<idWS> con el cuerpo dado (aqui: el aviso de error)."""
+        peticion = urllib.request.Request(f"{self.url_api}/api/clima/{urllib.parse.quote(ws_id)}",
+                                          data=json.dumps(cuerpo).encode(), method="PUT",
+                                          headers={"Content-Type": "application/json",
+                                                   "X-API-Key": os.environ.get("API_KEY", "")})
+        with urllib.request.urlopen(peticion, timeout=TIMEOUT_S) as respuesta:
+            respuesta.read()
 
     def menu(self):
         print("\n1) Ver ciudades   2) Cambiar ciudad de una WS   3) Quitar WS", flush=True)

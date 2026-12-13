@@ -1,3 +1,84 @@
+# docker compose -f compose.fo.yml up --build   (PC LAB 1: 7 FO + WM_W)
+#   Panel del FO j: http://localhost:8080+j  (FO 1 -> 8081, FO 2 -> 8082...)
+#   Menu de WM_W (cambiar ciudades en caliente):  docker attach wm-w   (salir: Ctrl+P Ctrl+Q)
+services:
+  fo1:
+    build:
+      context: .
+      dockerfile: WM_FO/Dockerfile.fo
+    image: wm-fo
+    container_name: wm-fo1
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "1", "servicios1.json"]
+    environment:
+      PAIS: ES
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8081:8081
+    volumes:
+      - ./servicios1.json:/app/servicios1.json:ro
+
+  fo2:
+    image: wm-fo
+    container_name: wm-fo2
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "2", "servicios2.json"]
+    environment:
+      PAIS: FR
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8082:8081
+    volumes:
+      - ./servicios2.json:/app/servicios2.json:ro
+
+  fo3:
+    image: wm-fo
+    container_name: wm-fo3
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "3"]
+    environment:
+      PAIS: PT
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8083:8081
+
+  fo4:
+    image: wm-fo
+    container_name: wm-fo4
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "4"]
+    environment:
+      PAIS: IT
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8084:8081
+
+  fo5:
+    image: wm-fo
+    container_name: wm-fo5
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "5"]
+    environment:
+      PAIS: DE
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8085:8081
+
+  fo6:
+    image: wm-fo
+    container_name: wm-fo6
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "6"]
+    environment:
+      PAIS: UK
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8086:8081
+
+  fo7:
+    image: wm-fo
+    container_name: wm-fo7
+    command: ["${KAFKA_BROKER:?define KAFKA_BROKER en .env}", "7"]
+    environment:
+      PAIS: NL
+      HOST_IP: ${HOST_IP:-}
+    ports:
+      - 8087:8081
+
   wm-w:
     build:
       context: .

@@ -60,6 +60,7 @@ ESPERA_TRAS_ERROR_ACCEPT_S = 1
 MAX_LINEAS_LOG = 300
 LINEAS_LOG_EN_PANEL = 120
 PENDIENTES_EN_SOCKET_SERVIDOR = 20
+AVISO_CIFRADO_S = 10               # como mucho 1 aviso de 'mensajes no comprensibles' por WS cada 10 s
 
 PATRON_ID_VALIDO = re.compile(r"^[A-Za-z0-9_-]{1,10}$")
 
@@ -163,6 +164,8 @@ class Central:
         self.lock = threading.RLock()                        # protege estaciones y logs
         self.logs = deque(maxlen=MAX_LINEAS_LOG)
         self.estaciones = {}                                 # idWS -> EstacionRiego
+        self.ws_con_error_cifrado = set()                    # WS cuyos mensajes no se pueden descifrar
+        self.ultimo_aviso_cifrado = {}                       # idWS -> hora del ultimo aviso (anti-spam)
 
         self.kafka_conectado = False
         self.productor = SinKafka(self.escribir_log)         # se sustituye al conectar con Kafka
@@ -415,8 +418,12 @@ class Central:
             if not estacion:
                 return False
             cambio = estacion.alerta_clima != alerta
+            habia_error = "error" in estacion.clima
             estacion.alerta_clima = alerta
-            estacion.clima = {**datos_clima, "hora": time.strftime("%H:%M:%S")}
+            estacion.clima = {**datos_clima, "hora": time.strftime("%H:%M:%S")}     # sin "error"
+        if habia_error:
+            self.escribir_log(f"WM_W: conexion con OpenWeather restablecida (WS {ws_id})")
+            self.auditar("CLIMA_RESTABLECIDO", "WM_W", ip, f"WS {ws_id}: OpenWeather vuelve a responder")
         if cambio:
             accion = "ALERTA_CLIMA" if alerta else "ALERTA_CLIMA_CANCELADA"
             self.auditar(accion, "WM_W", ip,
@@ -425,6 +432,20 @@ class Central:
             self.escribir_log(f"WM_W: {accion} en WS {ws_id} ({datos_clima.get('ciudad')}, "
                               f"{datos_clima.get('temperatura')} C)")
         self.aplicar_clima(ws_id)
+        return True
+
+    def registrar_error_clima(self, ws_id, texto, ip):
+        """PUT /api/clima/<id> con {"error": ...}: WM_W no puede consultar OpenWeather.
+        NO se cambia la alerta: se mantiene el ultimo estado conocido (resiliencia). False si la WS no existe."""
+        with self.lock:
+            estacion = self.estaciones.get(ws_id)
+            if not estacion:
+                return False
+            nuevo = estacion.clima.get("error") != texto
+            estacion.clima = {**estacion.clima, "error": texto, "hora": time.strftime("%H:%M:%S")}
+        if nuevo:
+            self.escribir_log(f"WM_W: {texto} (WS {ws_id}). Se mantiene el ultimo estado del clima")
+            self.auditar("ERROR_CLIMA", "WM_W", ip, texto, ws=ws_id)
         return True
 
     def aplicar_clima(self, ws_id):
@@ -639,11 +660,37 @@ class Central:
             if not clave:
                 continue
             try:
-                return desenvolver(clave, datos)
+                datos_en_claro = desenvolver(clave, datos)
             except (InvalidToken, ValueError, KeyError, TypeError):
                 continue
-        self.auditar("MENSAJE_RECHAZADO", ws_id, "", f"Mensaje de {topic} que no se puede descifrar")
+            self.marcar_cifrado_correcto(ws_id)
+            return datos_en_claro
+        self.marcar_cifrado_incorrecto(ws_id, topic)
         return None
+
+    def marcar_cifrado_incorrecto(self, ws_id, topic):
+        """Un mensaje de la WS no se puede descifrar (clave distinta en un extremo o mensaje alterado).
+        Se muestra en el log de Central (panel y Front) y se audita: al momento la primera vez y despues
+        como mucho cada AVISO_CIFRADO_S segundos, para no inundar el log (el Engine manda 1 mensaje/s)."""
+        ahora = time.time()
+        with self.lock:
+            primera_vez = ws_id not in self.ws_con_error_cifrado
+            self.ws_con_error_cifrado.add(ws_id)
+            avisar = primera_vez or ahora - self.ultimo_aviso_cifrado.get(ws_id, 0) >= AVISO_CIFRADO_S
+            if avisar:
+                self.ultimo_aviso_cifrado[ws_id] = ahora
+        if avisar:
+            self.escribir_log(f"Imposible conectar con WS {ws_id}. Mensajes no comprensibles ({topic})")
+            self.auditar("MENSAJE_RECHAZADO", ws_id, "", f"Mensaje de {topic} que no se puede descifrar")
+
+    def marcar_cifrado_correcto(self, ws_id):
+        """Los mensajes de la WS vuelven a descifrarse: se avisa de la recuperacion (solo si habia error)."""
+        with self.lock:
+            if ws_id not in self.ws_con_error_cifrado:
+                return
+            self.ws_con_error_cifrado.discard(ws_id)
+        self.escribir_log(f"WS {ws_id}: mensajes de nuevo comprensibles (claves correctas)")
+        self.auditar("CIFRADO_RESTABLECIDO", ws_id, "", "La WS vuelve a usar la clave correcta")
 
     # ------------------ Peticiones de riego ------------------
     @staticmethod
