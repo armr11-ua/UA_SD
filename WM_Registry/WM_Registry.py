@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import time
 import ssl
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,27 +37,37 @@ class Registry:
                                         os.path.join(os.path.dirname(os.path.abspath(ruta_bd)), "auditoria.log"))
         self.auditoria = Auditoria(ruta_auditoria, "WM_Registry", self.bd)
 
+    def escribir_log(self, texto):
+        print(f"[REGISTRY {time.strftime('%H:%M:%S')}] {texto}", flush=True)
+
     def alta(self, ws_id, ubicacion, pais, ip):
         if not ubicacion or not es_pais_valido(pais):
+            self.escribir_log(f"Alta RECHAZADA a WS {ws_id} ({ip}): ubicacion o pais no validos ({pais!r})")
             return 400, {"error": "ubicacion o pais no validos"}
         if self.bd.obtener_registro(ws_id):
+            self.escribir_log(f"Alta RECHAZADA a WS {ws_id} ({ip}): ya estaba registrada")
             self.auditoria.registrar("ALTA_RECHAZADA", ws_id, ip, "La WS ya estaba registrada")
             return 409, {"error": "YA_REGISTRADA"}
         credencial = secrets.token_urlsafe(32)              # 256 bits aleatorios criptograficamente seguros
         if not self.bd.guardar_registro(ws_id, ubicacion, pais, credencial):
+            self.escribir_log(f"Alta de WS {ws_id} FALLIDA: no se pudo guardar en la BD")
             return 500, {"error": "no se pudo guardar"}
+        self.escribir_log(f"WS {ws_id} dada de ALTA ({ubicacion}, {pais}) desde {ip}. Credencial entregada")
         self.auditoria.registrar("ALTA", ws_id, ip, "WS dada de alta", ubicacion=ubicacion, pais=pais)
         return 201, {"idWS": ws_id, "credencial": credencial}
 
     def baja(self, ws_id, credencial, ip):
         registro = self.bd.obtener_registro(ws_id)
         if not registro:
+            self.escribir_log(f"Baja RECHAZADA a WS {ws_id} ({ip}): no esta registrada")
             return 404, {"error": "NO_REGISTRADA"}
         # compare_digest tarda lo mismo acierte o falle: no da pistas por tiempo (timing attack)
         if not credencial or not secrets.compare_digest(registro[2], credencial):
+            self.escribir_log(f"Baja RECHAZADA a WS {ws_id} ({ip}): credencial incorrecta")
             self.auditoria.registrar("BAJA_RECHAZADA", ws_id, ip, "Credencial incorrecta")
             return 401, {"error": "CREDENCIAL_INCORRECTA"}
         self.bd.borrar_registro(ws_id)
+        self.escribir_log(f"WS {ws_id} dada de BAJA desde {ip}")
         self.auditoria.registrar("BAJA", ws_id, ip, "WS dada de baja")
         return 200, {"ok": True}
 
@@ -107,6 +118,7 @@ def crear_manejador(registry):
                 return True
             cn = self.cn_del_cliente()
             if cn != ws_id:
+                registry.escribir_log(f"Peticion RECHAZADA ({self.ip()}): certificado CN={cn} sobre la WS {ws_id}")
                 registry.auditoria.registrar("CERT_NO_COINCIDE", cn or "?", self.ip(),
                                              f"Certificado CN={cn} intenta operar sobre la WS {ws_id}")
                 self.responder(403, {"error": "CERT_NO_COINCIDE"})
@@ -131,6 +143,7 @@ def crear_manejador(registry):
             try:
                 datos = self.leer_json()
             except (ValueError, json.JSONDecodeError):
+                registry.escribir_log(f"Alta RECHAZADA ({self.ip()}): JSON no valido")
                 return self.responder(400, {"error": "JSON no valido"})
             self.responder(*registry.alta(coincidencia.group(1), str(datos.get("ubicacion", "")).strip(),
                                           str(datos.get("pais", "")).upper(), self.ip()))

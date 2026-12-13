@@ -294,7 +294,9 @@ class Central:
 
         if comando == REGISTER:
             #el alta ya NO se hace aqui (seria saltarse el Registry): se rechaza siempre
-            self.auditar("AUTH_FALLIDA", peticion[1] if len(peticion) > 1 else "?", ip, "REGISTER sin credenciales")
+            ws_rechazada = peticion[1] if len(peticion) > 1 else "?"
+            self.escribir_log(f"Registro DENEGADO a WS {ws_rechazada} ({ip}): REGISTER de la R1, debe darse de alta en WM_Registry")
+            self.auditar("AUTH_FALLIDA", ws_rechazada, ip, "REGISTER sin credenciales")
             return mensaje(REGISTER_KO, "USA_WM_REGISTRY"), ws_id
 
         if ws_id is None:
@@ -351,11 +353,13 @@ class Central:
         """AUTH#id#pais#prueba. Devuelve la respuesta para el Monitor."""
         registro = self.base_datos.obtener_registro(ws_id)
         if registro is None:
+            self.escribir_log(f"Autenticacion DENEGADA a WS {ws_id} ({ip}): no esta dada de alta en WM_Registry")
             self.auditar("AUTH_FALLIDA", ws_id, ip, "WS no dada de alta en WM_Registry", ip_declarada=ip_declarada)
             return mensaje(AUTH_KO, "NO_REGISTRADA")
 
         ubicacion, pais_registrado, credencial = registro
         if pais != pais_registrado or not verificar_prueba(credencial, ws_id, prueba):
+            self.escribir_log(f"Autenticacion DENEGADA a WS {ws_id} ({ip}): credenciales incorrectas")
             self.auditar("AUTH_FALLIDA", ws_id, ip, "Credenciales incorrectas", ip_declarada=ip_declarada)
             return mensaje(AUTH_KO, "CREDENCIALES")
 
@@ -411,6 +415,7 @@ class Central:
             estacion.pendiente_reactivar = True
             self.guardar_estado_en_bd_si_cambio(estacion)
         self.base_datos.borrar_clave(ws_id)
+        self.escribir_log(f"Claves de la WS {ws_id} RESTAURADAS ({quien}): fuera de servicio hasta que se re-autentique")
         self.auditar("CLAVE_REVOCADA", quien, ip, f"Claves de la WS {ws_id} borradas: fuera de servicio", ws=ws_id)
         return True
     
@@ -654,6 +659,7 @@ class Central:
         """Devuelve el mensaje en claro, o None si hay que descartarlo."""
         if "cifrado" not in datos:
             if topic in TOPICS_SOLO_DE_WS:
+                self.escribir_log(f"Mensaje SIN cifrar en {topic} (idWS {datos.get('idWS', '?')}): descartado")
                 self.auditar("MENSAJE_RECHAZADO", datos.get("idWS", "?"), "", f"Mensaje SIN cifrar en {topic}")
                 return None
             return datos                      # p. ej. peticion de un FO (no cifran)
@@ -1453,6 +1459,8 @@ def crear_manejador_http(central):
             """PUT/DELETE de la API son publicos en Internet: se exige una clave compartida."""
             esperada = os.environ.get("API_KEY", "")
             if esperada and self.headers.get("X-API-Key") != esperada:
+                central.escribir_log(f"API_Central: {self.command} {self.path} RECHAZADO desde "
+                                     f"{self.client_address[0]} (API key incorrecta)")
                 central.auditar("API_NO_AUTORIZADA", "?", self.client_address[0], f"{self.command} {self.path}")
                 self.responder_json(401, {"error": "API key incorrecta"})
                 return False

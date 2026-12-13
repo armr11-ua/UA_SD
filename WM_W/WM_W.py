@@ -27,9 +27,23 @@ class OficinaMeteorologica:
         self.lock = threading.Lock()
         self.ultimas_ciudades = {}
         self.ultimo_estado = {}          # idWS -> (ciudad, alerta) (para escribir solo los cambios)
+        self.ultimo_error = {}           # idWS -> texto del ultimo error mostrado (para no repetirlo cada 4 s)
 
     def log(self, texto):
         print(f"[WM_W {time.strftime('%H:%M:%S')}] {texto}", flush=True)
+
+    def avisar_error(self, ws_id, texto, tipo="clima"):
+        """Muestra un error solo la primera vez (o si cambia): si no, saldria cada 4 s y taparia el menu.
+        'tipo' separa errores que pueden darse a la vez en la misma WS (OpenWeather y API_Central).
+        Se olvida el ultimo clima mostrado para que, al recuperarse, se vuelva a escribir la linea del clima."""
+        if self.ultimo_error.get((ws_id, tipo)) != texto:
+            self.ultimo_error[(ws_id, tipo)] = texto
+            self.log(f"WS {ws_id}: {texto}")
+        self.ultimo_estado.pop(ws_id, None)
+
+    def limpiar_errores(self, ws_id):
+        for tipo in ("clima", "central"):
+            self.ultimo_error.pop((ws_id, tipo), None)
 
     # ------------------ Ciudades ------------------
     def leer_ciudades(self):
@@ -106,11 +120,18 @@ class OficinaMeteorologica:
                 try:
                     self.notificar_central(ws_id, alerta, clima, motivo)
                 except urllib.error.HTTPError as error:
-                    self.log(f"WS {ws_id}: API_Central responde HTTP {error.code}")
+                    if error.code == 404:
+                        self.avisar_error(ws_id, "API_Central responde HTTP 404: la WS no existe en la Central "
+                                                 "(aun no se ha dado de alta)", "central")
+                    elif error.code == 401:
+                        self.avisar_error(ws_id, "API_Central responde HTTP 401: API_KEY incorrecta en el .env", "central")
+                    else:
+                        self.avisar_error(ws_id, f"API_Central responde HTTP {error.code}", "central")
                     continue
                 except (urllib.error.URLError, OSError) as error:
-                    self.log(f"WS {ws_id}: imposible conectar con API_Central ({error})")
+                    self.avisar_error(ws_id, f"imposible conectar con API_Central ({error})", "central")
                     continue
+                self.limpiar_errores(ws_id)
                 if self.ultimo_estado.get(ws_id) != (ciudad, alerta):      # nueva ciudad o cambio de alerta
                     self.ultimo_estado[ws_id] = (ciudad, alerta)
                     self.log(f"WS {ws_id} ({clima['ciudad']}, {clima['temperatura']} C, "
@@ -121,11 +142,11 @@ class OficinaMeteorologica:
         """No se ha podido consultar el clima: se muestra aqui y se avisa a Central (panel y Front).
         El detalle nunca lleva la URL: contiene la API key (appid=...) y no debe acabar en logs ni en el Front."""
         texto = f"Imposible acceder al clima de {ciudad}. Conexion con OpenWeather no disponible: {detalle}"
-        self.log(f"WS {ws_id}: {texto}")
+        self.avisar_error(ws_id, texto)       # en pantalla una vez; a Central se le sigue avisando cada ciclo
         try:
             self.enviar_a_central(ws_id, {"error": texto})
         except OSError as error:
-            self.log(f"WS {ws_id}: tampoco se puede avisar a API_Central ({error})")
+            self.avisar_error(ws_id, f"tampoco se puede avisar a API_Central ({error})", "central")
 
     def enviar_a_central(self, ws_id, cuerpo):
         """PUT /api/clima/<idWS> con el cuerpo dado (aqui: el aviso de error)."""
@@ -136,17 +157,40 @@ class OficinaMeteorologica:
         with urllib.request.urlopen(peticion, timeout=TIMEOUT_S) as respuesta:
             respuesta.read()
 
+    def mostrar_menu(self):
+        print("\n========== MENU WM_W (escribe el numero y pulsa Enter) ==========\n"
+              "  1) Ver la ciudad de cada WS\n"
+              "  2) Cambiar (o asignar) la ciudad de una WS\n"
+              "  3) Quitar una WS (deja de consultarse su clima)\n"
+              "  Enter) Volver a mostrar este menu\n"
+              "==================================================================\n"
+              "Opcion: ", end="", flush=True)
+
     def menu(self):
-        print("\n1) Ver ciudades   2) Cambiar ciudad de una WS   3) Quitar WS", flush=True)
+        self.mostrar_menu()
         while True:
             try:
                 opcion = input().strip()
                 if opcion == "1":
-                    self.log(json.dumps(self.leer_ciudades(), ensure_ascii=False))
+                    ciudades = self.leer_ciudades()
+                    print("Ciudades vigiladas:" if ciudades else "No hay ninguna WS con ciudad asignada")
+                    for ws_id, ciudad in sorted(ciudades.items()):
+                        print(f"   WS {ws_id} -> {ciudad}")
                 elif opcion == "2":
-                    self.cambiar_ciudad(input("ID de la WS: ").strip(), input("Ciudad (p.ej. Oslo,NO): ").strip())
+                    ws_id = input("ID de la WS (p.ej. 1): ").strip()
+                    ciudad = input("Ciudad,codigo de pais (p.ej. Moscow,RU / Oslo,NO / Alicante,ES): ").strip()
+                    if ws_id and ciudad:
+                        self.cambiar_ciudad(ws_id, ciudad)
+                        print("Se aplica en el siguiente ciclo (como mucho 4 s)")
+                    else:
+                        print("Cancelado: hay que escribir el ID y la ciudad")
                 elif opcion == "3":
-                    self.cambiar_ciudad(input("ID de la WS: ").strip(), "")
+                    ws_id = input("ID de la WS a quitar: ").strip()
+                    if ws_id:
+                        self.cambiar_ciudad(ws_id, "")
+                elif opcion:
+                    print(f"Opcion '{opcion}' no valida")
+                self.mostrar_menu()
             except EOFError:
                 threading.Event().wait()              # sin consola: se sigue usando el fichero
             except OSError as error:
